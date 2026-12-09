@@ -1,68 +1,110 @@
 import * as THREE from './three.module.min.js';
+
 import { createClient } from './supabase-js.mjs';
 
 /* ============================================================
-   مساحة العمل 💼
-   نسخة ٢: تخزين مشترك على Supabase + دخول وروابط دعوة
-   لو السيرفر مش متاح بترجع للتخزين المحلي في المتصفح
-   ============================================================ */
+ مساحة العمل 💼
+ إعادة بناء على لغة تصميم مساحة "3D Virtual Office":
+ ثيم داكن (#16211e / #1f2d29 / أكسنت #2f8f89)، خط IBM Plex Sans Arabic،
+ مشهد 3D بألوان المساحة الفاتحة الثابتة (#dfe9e4)،
+ غرفة 36×24: استقبال قدام، أوضة اجتماعات زجاج ورا-شمال،
+ لوحة مهام على الحيطة الخلفية، مناطق أقسام ملوّنة بمكاتب مرتبة.
+
+ تخزين مشترك على Supabase + دخول وروابط دعوة.
+ لو السيرفر مش متاح بترجع للتخزين المحلي في المتصفح.
+ ============================================================ */
 
 const SUPABASE_URL = 'https://wgwdjclqlhifoxdbznub.supabase.co';
+
 const SUPABASE_KEY = 'sb_publishable_UMxXOFSkI6AIrnG1GG_zWQ_jmG2HtOd';
+
 const SITE_URL = location.origin + '/';
 
 const TEAM_NAMES = { manager: 'الإدارة', hanafi: 'فريق الإنتاج', muse: 'فريق المتابعة' };
-const TEAM_COLORS = { manager: 0x0f172a, hanafi: 0x0284c7, muse: 0xea580c };
+const TEAM_COLORS = { manager: 0x8d6e63, hanafi: 0x5b8e7d, muse: 0x4a7fb5 };
+const TEAM_CSS = { manager: '#8d6e63', hanafi: '#5b8e7d', muse: '#4a7fb5' };
 const ROLE_NAMES = { manager: 'مدير', supervisor: 'مشرف', member: 'عضو' };
+
 const STATUS = [
-  { id: 'new',    label: 'مهام جديدة' },
-  { id: 'doing',  label: 'شغال عليها' },
-  { id: 'review', label: 'في المراجعة' },
-  { id: 'done',   label: 'اتخلصت' },
+  { id: 'new', label: 'مهام جديدة' },
+  { id: 'doing', label: 'قيد التنفيذ' },
+  { id: 'review', label: 'بانتظار المراجعة' },
+  { id: 'done', label: 'مكتملة' },
 ];
 const STATUS_LABEL = Object.fromEntries(STATUS.map(s => [s.id, s.label]));
+const STATUS_SHORT = { new: 'جديدة', doing: 'قيد التنفيذ', review: 'بانتظار المراجعة', done: 'مكتملة' };
+
 const LEAD_STAGES = ['جديد', 'تم التواصل', 'مهتم', 'مقفول'];
 
-const DESKS = [
-  // صفّان متقابلان على ممر وسطي (z=0): المتابعة شمالًا باصة جنوبًا، والإنتاج جنوبًا باصة شمالًا
-  { id: 'm',  team: 'manager', label: 'مكتب المدير', x: 19.5, z: -0.5, rot: Math.PI / 2 },
-  { id: 'h1', team: 'hanafi',  label: 'إنتاج الفيديو',   x: -11, z: 6 },
-  { id: 'h2', team: 'hanafi',  label: 'النشر',            x: -4,  z: 6 },
-  { id: 'h3', team: 'hanafi',  label: 'البحث عن وظايف',  x: 4,   z: 6 },
-  { id: 'h4', team: 'hanafi',  label: 'الصحة',            x: 11,  z: 6 },
-  { id: 'a1', team: 'muse',    label: 'النشر والجدولة',  x: -11, z: -6, rot: Math.PI },
-  { id: 'a2', team: 'muse',    label: 'المراجعة',         x: -4,  z: -6, rot: Math.PI },
-  { id: 'a3', team: 'muse',    label: 'تحليل الأداء',    x: 4,   z: -6, rot: Math.PI },
-  { id: 'a4', team: 'muse',    label: 'الدعم',            x: 11,  z: -6, rot: Math.PI },
+const AVAIL = {
+  available: { label: 'متاح', color: '#3d9970' },
+  busy: { label: 'مشغول', color: '#e8a33d' },
+  away: { label: 'خارج', color: '#d95f4b' },
+  off: { label: 'إجازة', color: '#9aa5a1' },
+};
+
+/* مناطق الأقسام: 3 أعمدة × صف واحد في الحزام الوسطي (z من -6.8 لـ 8.3).
+   ترتيب RTL: الإدارة يمين (x=12)، الإنتاج وسط (x=0)، المتابعة شمال (x=-12). */
+const ZONES = [
+  { team: 'manager', x: 12, z: 0.75, w: 11.65, d: 15.15 },
+  { team: 'hanafi', x: 0, z: 0.75, w: 11.65, d: 15.15 },
+  { team: 'muse', x: -12, z: 0.75, w: 11.65, d: 15.15 },
 ];
 
-/* ---------------- التخزين: مشترك (Supabase) أو محلي احتياطي ---------------- */
+/* المكاتب: صفّان في كل منطقة (خلفي z=-3.15 وأمامي z=4.65)،
+   المسافة بين المكاتب في الصف 3.4 — زي ترتيب المساحة. */
+const DESKS = [
+  { id: 'm', team: 'manager', label: 'مكتب المدير', x: 12, z: -3.15 },
+  { id: 'h1', team: 'hanafi', label: 'إنتاج الفيديو', x: -1.7, z: -3.15 },
+  { id: 'h2', team: 'hanafi', label: 'النشر', x: 1.7, z: -3.15 },
+  { id: 'h3', team: 'hanafi', label: 'البحث عن وظايف', x: -1.7, z: 4.65 },
+  { id: 'h4', team: 'hanafi', label: 'الصحة', x: 1.7, z: 4.65 },
+  { id: 'a1', team: 'muse', label: 'النشر والجدولة', x: -13.7, z: -3.15 },
+  { id: 'a2', team: 'muse', label: 'المراجعة', x: -10.3, z: -3.15 },
+  { id: 'a3', team: 'muse', label: 'تحليل الأداء', x: -13.7, z: 4.65 },
+  { id: 'a4', team: 'muse', label: 'الدعم', x: -10.3, z: 4.65 },
+];
+
+const MEET = { x: -12, z: -9.5 };
+
 const KEY = 'hanafi-office-v1';
+const HANDOVER_KEY = 'hanafi-office-v1-handovers';
+const AVAIL_KEY = 'hanafi-office-v1-availability';
+
 let db = { members: [], tasks: [], leads: [], meetings: [] };
+let handovers = [];
+let availMap = {};
 let sb = null;
 let session = null;
 let myMember = null;
 const remote = { ok: false };
 const inviteToken = new URLSearchParams(location.search).get('invite');
 
+let selectedMemberId = null;
+let deptFilter = null;
+let boardFilter = 'all';
+let sceneMode = '3d'; // '3d' | '2d'
+
+/* ---------------- البيانات التجريبية (أدوار بس — من غير أسماء أشخاص) ---------------- */
 function seed() {
   return {
     members: [
-      { id: 'u1', name: 'المدير',          team: 'manager', role: 'manager',    desk: 'm' },
-      { id: 'u2', name: 'مدير الإنتاج',          team: 'hanafi',  role: 'manager',    desk: 'h1' },
-      { id: 'u3', name: 'مسؤول النشر',           team: 'hanafi',  role: 'supervisor', desk: 'h2' },
-      { id: 'u4', name: 'مسؤول التوظيف',          team: 'hanafi',  role: 'member',     desk: 'h3' },
-      { id: 'u5', name: 'مسؤول الصحة',          team: 'hanafi',  role: 'member',     desk: 'h4' },
-      { id: 'u6', name: 'مدير المتابعة', team: 'muse',    role: 'manager',    desk: 'a1' },
-      { id: 'u7', name: 'مسؤول المراجعة',          team: 'muse',    role: 'supervisor', desk: 'a2' },
-      { id: 'u8', name: 'مسؤول تحليل الأداء',           team: 'muse',    role: 'member',     desk: 'a3' },
-      { id: 'u9', name: 'مسؤول الدعم',          team: 'muse',    role: 'member',     desk: 'a4' },
+      { id: 'u1', name: 'المدير', team: 'manager', role: 'manager', desk: 'm' },
+      { id: 'u2', name: 'مدير الإنتاج', team: 'hanafi', role: 'manager', desk: 'h1' },
+      { id: 'u3', name: 'مسؤول النشر', team: 'hanafi', role: 'supervisor', desk: 'h2' },
+      { id: 'u4', name: 'مسؤول التوظيف', team: 'hanafi', role: 'member', desk: 'h3' },
+      { id: 'u5', name: 'مسؤول الصحة', team: 'hanafi', role: 'member', desk: 'h4' },
+      { id: 'u6', name: 'مدير المتابعة', team: 'muse', role: 'manager', desk: 'a1' },
+      { id: 'u7', name: 'مسؤول المراجعة', team: 'muse', role: 'supervisor', desk: 'a2' },
+      { id: 'u8', name: 'مسؤول تحليل الأداء', team: 'muse', role: 'member', desk: 'a3' },
+      { id: 'u9', name: 'مسؤول الدعم', team: 'muse', role: 'member', desk: 'a4' },
     ],
     tasks: [
-      { id: 't1', title: 'مونتاج درس VLOOKUP', memberId: 'u2', status: 'doing', priority: 'عالية', due: '2026-12-11', notes: 'النسخة النهائية للنشر' },
-      { id: 't2', title: 'نشر ريلز الدرس ١٢ على انستجرام', memberId: 'u6', status: 'review', priority: 'متوسطة', due: '', notes: '' },
-      { id: 't3', title: 'تجهيز قائمة وظايف الأسبوع', memberId: 'u4', status: 'new' },
-      { id: 't4', title: 'مراجعة نسخة ماكدونالدز ٤ قبل النشر', memberId: 'u1', status: 'doing', mine: true, priority: 'عالية', due: '2026-12-10', notes: '' },
+      { id: 't1', title: 'مونتاج فيديو تعريفي', memberId: 'u2', status: 'doing', priority: 'عالية', due: '2026-12-11', notes: 'النسخة النهائية للنشر', project: 'الإنتاج', output: 'فيديو جاهز للنشر' },
+      { id: 't2', title: 'نشر منشور جديد على انستجرام', memberId: 'u6', status: 'review', priority: 'متوسطة', due: '2026-12-09', notes: '', project: 'النشر', output: 'المنشور منشور' },
+      { id: 't3', title: 'تجهيز قائمة مهام الأسبوع', memberId: 'u4', status: 'new', priority: 'متوسطة', due: '', notes: '', project: 'التخطيط', output: '' },
+      { id: 't4', title: 'مراجعة تقرير الأداء الشهري', memberId: 'u1', status: 'doing', mine: true, priority: 'عالية', due: '2026-12-10', notes: '', project: 'المتابعة', output: 'تقرير معتمد' },
+      { id: 't5', title: 'الرد على استفسارات العملاء', memberId: 'u9', status: 'new', priority: 'منخفضة', due: '2026-12-08', notes: '', project: 'الدعم', output: '' },
     ],
     meetings: [
       { id: 'g1', title: 'اجتماع افتتاح المكتب', date: '2026-12-09', notes: 'اتفقنا: فريق الإنتاج (فيديوهات، نشر، وظايف، صحة) وفريق المتابعة، ولوحة مهام مشتركة بينهم.' },
@@ -73,6 +115,7 @@ function seed() {
   };
 }
 
+/* ---------------- التخزين: مشترك (Supabase) أو محلي احتياطي ---------------- */
 function fallbackLoad() {
   try {
     const raw = localStorage.getItem(KEY);
@@ -81,14 +124,34 @@ function fallbackLoad() {
   db = seed();
   save();
 }
+
 function save() { if (!remote.ok) localStorage.setItem(KEY, JSON.stringify(db)); }
+
+function loadHandovers() {
+  try { handovers = JSON.parse(localStorage.getItem(HANDOVER_KEY) || '[]'); }
+  catch (e) { handovers = []; }
+}
+function saveHandovers() { try { localStorage.setItem(HANDOVER_KEY, JSON.stringify(handovers)); } catch (e) { /* تجاهل */ } }
+
+function loadAvail() {
+  try { availMap = JSON.parse(localStorage.getItem(AVAIL_KEY) || '{}'); }
+  catch (e) { availMap = {}; }
+}
+function saveAvail() { try { localStorage.setItem(AVAIL_KEY, JSON.stringify(availMap)); } catch (e) { /* تجاهل */ } }
+
 function uid(p) { return p + Math.random().toString(36).slice(2, 9); }
+
+function memberAvail(id) { return availMap[id] || 'available'; }
+
+/* ملاحظة migration: حقول المشروع والمخرج المطلوب وحالة التوافر وسجل التسليم
+   موجودة في الواجهة والتخزين المحلي بس — لسه مفيش أعمدة لها في Supabase.
+   الحفظ البعيد بيبعت الأعمدة الحالية بس عشان ميتكسرش. */
 
 const fromRow = {
   member: r => ({ id: r.id, name: r.name, team: r.team, role: r.role, desk: r.desk, userId: r.user_id }),
-  task:   r => ({ id: r.id, title: r.title, memberId: r.member_id, status: r.status, mine: !!r.mine, priority: r.priority || 'متوسطة', due: r.due_date || '', notes: r.notes || '' }),
-  lead:   r => ({ id: r.id, name: r.name, source: r.channel || '', stage: r.stage, notes: r.note || '' }),
-  meet:   r => ({ id: r.id, title: r.title, date: r.when_text || '', notes: r.notes || '' }),
+  task: r => ({ id: r.id, title: r.title, memberId: r.member_id, status: r.status, mine: !!r.mine, priority: r.priority || 'متوسطة', due: r.due_date || '', notes: r.notes || '' }),
+  lead: r => ({ id: r.id, name: r.name, source: r.channel || '', stage: r.stage, notes: r.note || '' }),
+  meet: r => ({ id: r.id, title: r.title, date: r.when_text || '', notes: r.notes || '' }),
 };
 
 async function fetchAll() {
@@ -144,7 +207,7 @@ async function ensureMembership() {
       toast('اتسجلت كمدير للمكتب 👑');
     } else if (data && data.error === 'needs_invite') {
       toast('حسابك اتعمل، بس محتاج لينك دعوة من المدير عشان تدخل المكتب');
-      openSheet('authSheet');
+      openModal('authModal');
       document.getElementById('authHint').textContent = 'محتاج لينك دعوة من المدير عشان تكمل.';
     }
   }
@@ -180,13 +243,12 @@ async function afterAuth() {
   try { await ensureMembership(); } catch (e) { /* الشبكة */ }
   await refresh();
   updateMeUI();
-  if (myMember) openSheet(null);
+  closeModal('authModal');
 }
 
 async function doLogout() {
   await sb.auth.signOut();
-  session = null;
-  myMember = null;
+  session = null; myMember = null;
   await refresh();
   updateMeUI();
   toast('خرجت من الحساب');
@@ -221,84 +283,158 @@ function toast(msg) {
   t._tm = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-/* ---------------- المشهد ثلاثي الأبعاد ---------------- */
+/* ---------------- التنقّل بين التبويبات والنوافذ ---------------- */
+const VIEWS = ['office', 'today', 'board', 'leads', 'meetings'];
+
+function showView(name) {
+  VIEWS.forEach(v => document.getElementById('view-' + v).classList.toggle('active', v === name));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  if (name === 'office') resizeRenderer();
+  if (name === 'today') renderToday();
+  if (name === 'board') renderBoard();
+  if (name === 'leads') renderLeads();
+  if (name === 'meetings') renderMeetings();
+  window.scrollTo({ top: 0 });
+}
+
+document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+document.querySelectorAll('.modal-overlay .close').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
+document.querySelectorAll('.modal-overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) o.classList.remove('open'); }));
+
+document.getElementById('btnAuth').addEventListener('click', () => openModal('authModal'));
+document.getElementById('btnLogout').addEventListener('click', doLogout);
+document.getElementById('btnLogin').addEventListener('click', doLogin);
+document.getElementById('btnSignup').addEventListener('click', doSignup);
+document.getElementById('authForm').addEventListener('submit', e => e.preventDefault());
+
+document.getElementById('viewMode').addEventListener('change', e => {
+  const on = e.target.value === 'client';
+  document.body.classList.toggle('client-view', on);
+  toast(on ? 'وضع العرض للعميل 👔 — قراءة بس، من غير أزرار تعديل' : 'رجعنا للوضع العادي');
+});
+
+/* ---------------- المشهد ثلاثي الأبعاد (على مخطط المساحة: غرفة 36×24) ---------------- */
+const wrap = document.getElementById('sceneWrap');
 const container = document.getElementById('scene');
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xdfe9f5);
-scene.fog = new THREE.Fog(0xdfe9f5, 30, 70);
+scene.background = new THREE.Color(0xdfe9e4);
+scene.fog = new THREE.Fog(0xdfe9e4, 45, 110);
 
-const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
-camera.rotation.order = 'YXZ';
-let yaw = 0;   // واقف عند المدخل باصص لجوه المكتب
-let pitch = -0.05;
-const player = { x: 0, z: 12, speed: 6 };
+const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 300);
+const orbitTarget = new THREE.Vector3(0, 0, 1);
+const sph = { r: 34, polar: 0.98, az: 0.56 }; // كاميرا البداية زي المساحة (15,19,25)
+let topHeight = 42;
 
 let renderer = null;
 try {
   renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(innerWidth, innerHeight);
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
   container.appendChild(renderer.domElement);
 } catch (e) {
-  // جهاز من غير WebGL: اللوحات تفضل شغالة، بس من غير المشهد 3D
   const warn = document.createElement('div');
-  warn.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:15px;padding:20px;text-align:center';
-  warn.textContent = 'المتصفح ده مش بيدعم 3D — تقدر تستخدم اللوحات من الشريط اللي فوق عادي';
+  warn.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#5b6b62;font-size:15px;padding:20px;text-align:center';
+  warn.textContent = 'المتصفح ده مش بيدعم 3D — تقدر تستخدم اللوحات من التبويبات اللي فوق عادي';
   container.appendChild(warn);
 }
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-const sun = new THREE.DirectionalLight(0xfff5e0, 1.1);
-sun.position.set(10, 18, 8);
+function fovByAspect() {
+  const a = wrap.clientWidth / Math.max(1, wrap.clientHeight);
+  return a < 0.8 ? 68 : a < 1.2 ? 57 : 46;
+}
+
+function applyCamera() {
+  if (sceneMode === '2d') {
+    camera.up.set(0, 0, -1);
+    camera.position.set(orbitTarget.x, topHeight, orbitTarget.z + 0.01);
+    camera.fov = 46;
+  } else {
+    camera.up.set(0, 1, 0);
+    const sp = Math.sin(sph.polar), cp = Math.cos(sph.polar);
+    camera.position.set(
+      orbitTarget.x + sph.r * sp * Math.sin(sph.az),
+      orbitTarget.y + sph.r * cp,
+      orbitTarget.z + sph.r * sp * Math.cos(sph.az),
+    );
+    camera.fov = fovByAspect();
+  }
+  camera.aspect = wrap.clientWidth / Math.max(1, wrap.clientHeight);
+  camera.updateProjectionMatrix();
+  camera.lookAt(orbitTarget);
+}
+
+function resizeRenderer() {
+  if (!renderer) return;
+  renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+  applyCamera();
+}
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resizeRenderer).observe(wrap);
+
+/* الإضاءة: شمس دافية + ملء بارد — زي المساحة */
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a9a90, 0.85));
+const sun = new THREE.DirectionalLight(0xfff4e0, 1.6);
+sun.position.set(18, 30, 12);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -30; sun.shadow.camera.right = 30;
+sun.shadow.camera.top = 30; sun.shadow.camera.bottom = -30;
 scene.add(sun);
-const fill = new THREE.DirectionalLight(0xdbeafe, 0.35);
+const fill = new THREE.DirectionalLight(0xcfe4ff, 0.35);
 fill.position.set(-12, 14, -6);
 scene.add(fill);
 
-// الأرضية
+/* الأرضية + قرص خارجي + الحيطان (ضهر وجناب بس — من غير حيطة قدام) */
 const floor = new THREE.Mesh(
-  new THREE.PlaneGeometry(46, 30),
-  new THREE.MeshStandardMaterial({ color: 0xd9cfc0 })
+  new THREE.BoxGeometry(37.2, 0.5, 25.2),
+  new THREE.MeshStandardMaterial({ color: 0xe9e4d8 }),
 );
-floor.rotation.x = -Math.PI / 2;
+floor.position.y = -0.25;
+floor.receiveShadow = true;
 scene.add(floor);
 
-// سجادة تحت كل صف + سجادة صغيرة تحت مكتب المدير
-function rug(x, z, w, d, color) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ color }));
-  m.rotation.x = -Math.PI / 2; m.position.set(x, 0.01, z);
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(90, 48),
+  new THREE.MeshStandardMaterial({ color: 0xc9d8cf }),
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.51;
+ground.receiveShadow = true;
+scene.add(ground);
+
+function wall(w, h, d, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: 0xf6f3ec }));
+  m.position.set(x, y, z);
+  m.receiveShadow = true;
   scene.add(m);
 }
-rug(0, -6, 26, 5, 0xbae6fd);
-rug(0, 6, 26, 5, 0xfed7aa);
-rug(19.5, -0.5, 5, 5, 0xcbd5e1);
+wall(36, 3.4, 0.4, 0, 1.7, -12);
+wall(0.4, 3.4, 24, -18, 1.7, 0);
+wall(0.4, 3.4, 24, 18, 1.7, 0);
 
-// الحيطان
-function wall(w, h, d, x, y, z) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: 0xefe9e1 }));
-  m.position.set(x, y, z); scene.add(m);
-}
-wall(46, 3.2, 0.4, 0, 1.6, -15);
-wall(0.4, 3.2, 30, 23, 1.6, 0);
-wall(0.4, 3.2, 30, -23, 1.6, 0);
-wall(46, 1.0, 0.3, 0, 0.5, 14.6); // حاجز المدخل
-
-// لافتات نصية
+/* لافتات نصية */
 function makeLabel(text, opts = {}) {
   const { w = 512, h = 128, bg = 'rgba(15,23,42,0.88)', fg = '#ffffff', fs = 60, scale = 2.6 } = opts;
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = bg;
-  const r = 28;
-  ctx.beginPath();
-  ctx.roundRect(4, 4, w - 8, h - 8, r);
-  ctx.fill();
+  if (bg && bg !== 'transparent') {
+    ctx.fillStyle = bg;
+    const r = 28;
+    ctx.beginPath();
+    ctx.roundRect(4, 4, w - 8, h - 8, r);
+    ctx.fill();
+  }
   ctx.fillStyle = fg;
   ctx.direction = 'rtl';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold ${fs}px system-ui, Tahoma, sans-serif`;
+  ctx.font = `600 ${fs}px 'IBM Plex Sans Arabic', system-ui, Tahoma, sans-serif`;
   ctx.fillText(text, w / 2, h / 2 + 2);
   const tex = new THREE.CanvasTexture(c);
   tex.anisotropy = 4;
@@ -307,78 +443,178 @@ function makeLabel(text, opts = {}) {
   return sp;
 }
 
-// لافتات الصفوف فوق الممر + اسم المساحة على الحيطة الشمالية
-const signM = makeLabel('فريق المتابعة 🤝', { bg: 'rgba(2,132,199,0.95)', scale: 6.4, fs: 64 });
-signM.position.set(0, 4.6, -8.5); scene.add(signM);
-const signH = makeLabel('فريق الإنتاج 🎬', { bg: 'rgba(234,88,12,0.95)', scale: 6.4, fs: 64 });
-signH.position.set(0, 4.6, 8.5); scene.add(signH);
-const signB = makeLabel('مساحة العمل 💼', { bg: 'rgba(15,23,42,0.95)', scale: 6.4, fs: 64 });
-signB.position.set(0, 4.4, -14.4); scene.add(signB);
+/* الاستقبال: مكتب تركوازي + لافتة + نبتتين */
+const reception = new THREE.Group();
+reception.position.set(0, 0, 10.1);
+const recDesk = new THREE.Mesh(new THREE.BoxGeometry(7, 1.15, 1.6), new THREE.MeshStandardMaterial({ color: 0x0f5e5c }));
+recDesk.position.y = 0.58;
+recDesk.castShadow = true; recDesk.receiveShadow = true;
+reception.add(recDesk);
+const recSign = makeLabel('الاستقبال', { bg: 'rgba(15,94,92,0.95)', scale: 3.4, fs: 62 });
+recSign.position.set(0, 2.6, 0);
+reception.add(recSign);
+[[-5.4], [5.4]].forEach(([px]) => {
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 0.55, 16), new THREE.MeshStandardMaterial({ color: 0xb56b45 }));
+  pot.position.set(px, 0.28, 0.1); pot.castShadow = true;
+  reception.add(pot);
+  const bush = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), new THREE.MeshStandardMaterial({ color: 0x4c7a4f }));
+  bush.position.set(px, 0.95, 0.1); bush.castShadow = true;
+  reception.add(bush);
+});
+scene.add(reception);
 
-// لوحة مهام ضخمة على الحيطة
-const boardSign = makeLabel('لوحة المهام المشتركة 📋 — اضغط على أي مكتب', { bg: 'rgba(15,23,42,0.9)', scale: 8.5, fs: 44 });
-boardSign.position.set(0, 2.6, -14.6); scene.add(boardSign);
+/* أوضة الاجتماعات (ورا-شمال): زجاج + ترابيزة خشب + 10 كراسي */
+const MEET_GROUP = new THREE.Group();
+MEET_GROUP.position.set(MEET.x, 0, MEET.z);
+const meetFloor = new THREE.Mesh(new THREE.PlaneGeometry(12, 5), new THREE.MeshStandardMaterial({ color: 0xd8cfc0 }));
+meetFloor.rotation.x = -Math.PI / 2; meetFloor.position.y = 0.02; meetFloor.receiveShadow = true;
+MEET_GROUP.add(meetFloor);
+const glass = new THREE.MeshStandardMaterial({ color: 0xbcd8dd, transparent: true, opacity: 0.32 });
+const glassFront = new THREE.Mesh(new THREE.BoxGeometry(12, 2.6, 0.12), glass);
+glassFront.position.set(0, 1.3, 2.5);
+MEET_GROUP.add(glassFront);
+const glassEast = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 5), glass);
+glassEast.position.set(6, 1.3, 0);
+MEET_GROUP.add(glassEast);
+const meetTable = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.18, 2.2), new THREE.MeshStandardMaterial({ color: 0x7a5c42 }));
+meetTable.position.y = 0.78; meetTable.castShadow = true; meetTable.receiveShadow = true;
+MEET_GROUP.add(meetTable);
+[[-2.2], [2.2]].forEach(([lx]) => {
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.78, 1.8), new THREE.MeshStandardMaterial({ color: 0x5d4630 }));
+  leg.position.set(lx, 0.39, 0);
+  MEET_GROUP.add(leg);
+});
+const chairGeo = new THREE.BoxGeometry(0.85, 0.9, 0.85);
+const chairMat = new THREE.MeshStandardMaterial({ color: 0x3c4a48 });
+for (let i = 0; i < 5; i++) {
+  const x = -2.4 + i * 1.2;
+  const c1 = new THREE.Mesh(chairGeo, chairMat); c1.position.set(x, 0.45, -1.6); c1.castShadow = true; MEET_GROUP.add(c1);
+  const c2 = new THREE.Mesh(chairGeo, chairMat); c2.position.set(x, 0.45, 1.6); c2.castShadow = true; MEET_GROUP.add(c2);
+}
+const meetSign = makeLabel('غرفة الاجتماعات 🤝', { bg: 'rgba(51,82,78,0.95)', scale: 4.0, fs: 58 });
+meetSign.position.set(0, 3.1, 0);
+MEET_GROUP.add(meetSign);
+let meetPill = null;
+function updateMeetingPill() {
+  if (meetPill) { MEET_GROUP.remove(meetPill); meetPill = null; }
+  const latest = db.meetings.slice().reverse()[0];
+  if (!latest) return;
+  meetPill = makeLabel(`${latest.title}${latest.date ? ' — ' + latest.date : ''}`, { w: 1024, h: 96, bg: 'rgba(255,255,255,0.88)', fg: '#22302e', fs: 44, scale: 5.2 });
+  meetPill.position.set(0, 2.45, 0);
+  MEET_GROUP.add(meetPill);
+}
+MEET_GROUP.traverse(o => { o.userData.meetRoom = true; });
+clickable.push(MEET_GROUP);
+scene.add(MEET_GROUP);
 
+/* لوحة المهام على الحيطة الخلفية (اضغط عليها تفتح لوحة المهام) */
+const boardPanel = new THREE.Group();
+boardPanel.position.set(6.5, 1.85, -11.85);
+const boardSlab = new THREE.Mesh(new THREE.BoxGeometry(13, 2.7, 0.18), new THREE.MeshStandardMaterial({ color: 0x274b47 }));
+boardSlab.castShadow = true;
+boardPanel.add(boardSlab);
+const boardText = makeLabel('لوحة المهام 📋', { w: 1024, h: 160, bg: 'transparent', fg: '#ffffff', fs: 72, scale: 9 });
+boardText.position.set(0, 0, 0.15);
+boardPanel.add(boardText);
+boardPanel.traverse(o => { o.userData.boardPanel = true; });
+clickable.push(boardPanel);
+scene.add(boardPanel);
+
+/* مناطق الأقسام: بلاطة ملوّنة + لافتة اسم القسم عند الحافة الأمامية */
+function buildZones() {
+  for (const z of ZONES) {
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(z.w, 0.07, z.d),
+      new THREE.MeshStandardMaterial({ color: TEAM_COLORS[z.team], transparent: true, opacity: 0.35 }),
+    );
+    slab.position.set(z.x, 0.035, z.z);
+    slab.receiveShadow = true;
+    scene.add(slab);
+    const lbl = makeLabel(TEAM_NAMES[z.team], { bg: 'rgba(255,255,255,0.85)', fg: '#22302e', scale: 3.6, fs: 56 });
+    lbl.position.set(z.x, 0.5, z.z + z.d / 2 - 0.6);
+    scene.add(lbl);
+  }
+}
+buildZones();
+
+/* المكاتب: بيج + شاشة غامقة بإضاءة تركوازية + كرسي + لافتة */
 const clickable = [];
-const deskGroups = {};
 const avatarGroups = {};
+const avatarBaseY = {};
 
 function buildDesk(d) {
   const g = new THREE.Group();
   g.position.set(d.x, 0, d.z);
-  if (d.rot) g.rotation.y = d.rot;
-  const accent = TEAM_COLORS[d.team];
-
-  const top = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 1.2), new THREE.MeshStandardMaterial({ color: 0x8b6f4e }));
-  top.position.y = 0.78; g.add(top);
-  const legGeo = new THREE.BoxGeometry(0.1, 0.78, 0.1);
-  [[-1.05, -0.5], [1.05, -0.5], [-1.05, 0.5], [1.05, 0.5]].forEach(([lx, lz]) => {
-    const leg = new THREE.Mesh(legGeo, new THREE.MeshStandardMaterial({ color: 0x6b5439 }));
-    leg.position.set(lx, 0.39, lz); g.add(leg);
-  });
-  // شاشة
-  const scr = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.6, 0.05), new THREE.MeshStandardMaterial({ color: accent, emissive: accent, emissiveIntensity: 0.45 }));
-  scr.position.set(0, 1.25, -0.28); g.add(scr);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.75, 1.05), new THREE.MeshStandardMaterial({ color: 0xcdbfa8 }));
+  top.position.y = 0.38; top.castShadow = true; top.receiveShadow = true;
+  g.add(top);
+  const scr = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95, 0.6, 0.06),
+    new THREE.MeshStandardMaterial({ color: 0x22302e, emissive: 0x3d6b66, emissiveIntensity: 0.5 }),
+  );
+  scr.position.set(0, 1.05, -0.28);
+  scr.rotation.x = -0.12;
+  g.add(scr);
   const stand = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.3, 0.12), new THREE.MeshStandardMaterial({ color: 0x334155 }));
-  stand.position.set(0, 0.95, -0.28); g.add(stand);
-  // كرسي
+  stand.position.set(0, 0.82, -0.28);
+  g.add(stand);
   const chair = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.5, 0.7), new THREE.MeshStandardMaterial({ color: 0x475569 }));
-  chair.position.set(0, 0.25, 1.1); g.add(chair);
-
-  // لافتة المكتب
+  chair.position.set(0, 0.25, 1.1);
+  chair.castShadow = true;
+  g.add(chair);
   const lbl = makeLabel(d.label, { bg: 'rgba(15,23,42,0.85)', scale: 3.0, fs: 54 });
-  lbl.position.set(0, 2.15, 0); g.add(lbl);
-
+  lbl.position.set(0, 2.15, 0);
+  g.add(lbl);
   g.traverse(o => { o.userData.deskId = d.id; });
   clickable.push(g);
-  deskGroups[d.id] = g;
   scene.add(g);
 }
 DESKS.forEach(buildDesk);
 
-function buildAvatar(member, xoff = 0) {
+/* الأفاتار: كبسولة بلون الفريق + راس + لافتة اسم + خاتم توافر على الأرض */
+function buildAvatar(member) {
   const d = DESKS.find(x => x.id === member.desk);
   if (!d) return;
   const color = TEAM_COLORS[member.team];
   const g = new THREE.Group();
-  const rot = d.rot || 0;
-  // الكرسي على جهة الممر حسب دوران المكتب، والإزاحة الجانبية عمودية عليه
-  const ox = Math.sin(rot) * 1.15, oz = Math.cos(rot) * 1.15;
-  const sx = Math.cos(rot), sz = -Math.sin(rot);
-  g.position.set(d.x + ox + sx * xoff, 0, d.z + oz + sz * xoff);
-
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.75, 6, 14), new THREE.MeshStandardMaterial({ color }));
-  body.position.y = 1.0; g.add(body);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 20, 16), new THREE.MeshStandardMaterial({ color: 0xf5d0b0 }));
-  head.position.y = 1.85; g.add(head);
-
-  const lbl = makeLabel(member.name + ' — ' + ROLE_NAMES[member.role], { bg: 'rgba(15,23,42,0.9)', scale: 2.4, fs: 46 });
-  lbl.position.set(0, 2.5 + Math.abs(xoff) * 0.35, 0); g.add(lbl);
-
-  g.traverse(o => { o.userData.deskId = member.desk; o.userData.memberId = member.id; });
+  g.position.set(d.x, 0, d.z + 1.15);
+  const bodyMat = new THREE.MeshStandardMaterial({ color });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.62, 6, 14), bodyMat);
+  body.position.y = 0.82;
+  body.castShadow = true;
+  g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 20, 16), new THREE.MeshStandardMaterial({ color: 0xe8b48c }));
+  head.position.y = 1.62;
+  head.castShadow = true;
+  g.add(head);
+  const open = db.tasks.filter(t => t.memberId === member.id && t.status !== 'done').length;
+  const lbl = makeLabel(member.name + (open > 0 ? ` (${open})` : ''), { bg: 'rgba(255,255,255,0.88)', fg: '#22302e', scale: 2.4, fs: 46 });
+  lbl.position.set(0, 2.25, 0);
+  g.add(lbl);
+  const av = AVAIL[memberAvail(member.id)] || AVAIL.available;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.52, 0.68, 32),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(av.color), side: THREE.DoubleSide }),
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.02;
+  g.add(ring);
+  if (selectedMemberId === member.id) {
+    const outer = new THREE.Mesh(
+      new THREE.RingGeometry(0.78, 0.9, 32),
+      new THREE.MeshBasicMaterial({ color: 0xe8a33d, side: THREE.DoubleSide }),
+    );
+    outer.rotation.x = -Math.PI / 2;
+    outer.position.y = 0.02;
+    g.add(outer);
+    bodyMat.emissive = new THREE.Color(0xe8a33d);
+    bodyMat.emissiveIntensity = 0.55;
+  }
+  g.traverse(o => { o.userData.memberId = member.id; o.userData.deskId = member.desk; });
   clickable.push(g);
   scene.add(g);
   avatarGroups[member.id] = g;
+  avatarBaseY[member.id] = 0;
 }
 
 function syncAvatars() {
@@ -388,568 +624,403 @@ function syncAvatars() {
     if (i >= 0) clickable.splice(i, 1);
   });
   for (const k in avatarGroups) delete avatarGroups[k];
-  const perDesk = {};
-  db.members.filter(m => m.desk).forEach(m => {
-    perDesk[m.desk] = perDesk[m.desk] || [];
-    perDesk[m.desk].push(m);
-  });
-  for (const deskId in perDesk) {
-    const group = perDesk[deskId];
-    group.forEach((m, i) => buildAvatar(m, (i - (group.length - 1) / 2) * 0.95));
-  }
+  db.members.filter(m => m.desk).forEach(m => buildAvatar(m));
+  updateMeetingPill();
 }
 
-/* ---------------- أوضة الاجتماعات (الركن الشمالي الغربي) ---------------- */
-const MEET = { x: -18, z: -11 };
-function buildMeetingRoom() {
-  const g = new THREE.Group();
-  g.position.set(MEET.x, 0, MEET.z);
-  // سجادة
-  const carpet = new THREE.Mesh(new THREE.PlaneGeometry(9, 7), new THREE.MeshStandardMaterial({ color: 0xfde8d7 }));
-  carpet.rotation.x = -Math.PI / 2; carpet.position.y = 0.02; g.add(carpet);
-  // حيطان زجاج (ضهر وجناب، والوش مفتوح للدخول)
-  const glass = new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.28 });
-  const back = new THREE.Mesh(new THREE.BoxGeometry(9, 2.4, 0.12), glass);
-  back.position.set(0, 1.2, -3.5); g.add(back);
-  const left = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.4, 7), glass);
-  left.position.set(-4.5, 1.2, 0); g.add(left);
-  const right = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.4, 7), glass);
-  right.position.set(4.5, 1.2, 0); g.add(right);
-  // ترابيزة الاجتماعات
-  const table = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.12, 1.6), new THREE.MeshStandardMaterial({ color: 0x8b6f4e }));
-  table.position.y = 0.78; g.add(table);
-  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.16), new THREE.MeshStandardMaterial({ color: 0x6b5439 }));
-  [[-1.4, -0.6], [1.4, -0.6], [-1.4, 0.6], [1.4, 0.6]].forEach(([lx, lz]) => {
-    const l = leg.clone(); l.position.set(lx, 0.39, lz); g.add(l);
-  });
-  // كراسي حوالين الترابيزة
-  const chairGeo = new THREE.BoxGeometry(0.6, 0.5, 0.6);
-  const chairMat = new THREE.MeshStandardMaterial({ color: 0x334155 });
-  [[-1.2, -1.3], [0, -1.3], [1.2, -1.3], [-1.2, 1.3], [0, 1.3], [1.2, 1.3]].forEach(([cx, cz]) => {
-    const ch = new THREE.Mesh(chairGeo, chairMat);
-    ch.position.set(cx, 0.25, cz); g.add(ch);
-  });
-  // لافتة
-  const lbl = makeLabel('أوضة الاجتماعات 🤝', { bg: 'rgba(15,23,42,0.92)', scale: 4.0, fs: 58 });
-  lbl.position.set(0, 3.0, 0); g.add(lbl);
+/* ---------------- التحكم: مدار بالسحب + عجلة + قرص (2D: سحب للتحريك) ---------------- */
+const pointers = new Map();
+let downInfo = null;
+let pinchDist = 0;
 
-  g.traverse(o => { o.userData.meetRoom = true; });
-  clickable.push(g);
-  scene.add(g);
-}
-buildMeetingRoom();
-
-/* ---------------- الحركة ---------------- */
-const keys = {};
-addEventListener('keydown', e => { keys[e.code] = true; });
-addEventListener('keyup', e => { keys[e.code] = false; });
-
-const joy = { active: false, dx: 0, dy: 0, id: null };
-const joyEl = document.getElementById('joystick');
-const stickEl = document.getElementById('stick');
-
-if ('ontouchstart' in window) {
-  document.body.classList.add('touch');
-  document.getElementById('walkHint').innerHTML = 'امشي بالعصا اللي تحت<br>واسحب الشاشة عشان تلف';
-}
-
-let lookId = null, lookLX = 0, lookLY = 0;
-let tapInfo = null;
-
-function onDown(x, y, id) {
-  if (x < innerWidth * 0.5 && document.body.classList.contains('touch') && y > innerHeight - 190) return; // منطقة العصا
-  lookId = id; lookLX = x; lookLY = y;
-  tapInfo = { x, y, t: performance.now(), moved: false };
-}
-function onMove(x, y, id) {
-  if (id === lookId) {
-    const dx = x - lookLX, dy = y - lookLY;
-    if (Math.abs(x - tapInfo.x) + Math.abs(y - tapInfo.y) > 12) tapInfo.moved = true;
-    lookLX = x; lookLY = y;
-    yaw -= dx * 0.0035;
-    pitch = Math.max(-1.2, Math.min(1.2, pitch - dy * 0.0035));
-  }
-}
-function onUp(x, y, id) {
-  if (id === lookId) {
-    if (tapInfo && !tapInfo.moved && performance.now() - tapInfo.t < 350) handleTap(x, y);
-    lookId = null; tapInfo = null;
-  }
+function canvasPos(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
 }
 
 if (renderer) {
-renderer.domElement.addEventListener('mousedown', e => onDown(e.clientX, e.clientY, 'm'));
-addEventListener('mousemove', e => onMove(e.clientX, e.clientY, 'm'));
-addEventListener('mouseup', e => onUp(e.clientX, e.clientY, 'm'));
-
-renderer.domElement.addEventListener('touchstart', e => {
-  for (const t of e.changedTouches) {
-    const rect = joyEl.getBoundingClientRect();
-    if (t.clientX >= rect.left - 20 && t.clientX <= rect.right + 20 && t.clientY >= rect.top - 20 && t.clientY <= rect.bottom + 20) {
-      joy.active = true; joy.id = t.identifier;
-    } else if (lookId === null) onDown(t.clientX, t.clientY, t.identifier);
-  }
-  e.preventDefault();
-}, { passive: false });
-
-addEventListener('touchmove', e => {
-  for (const t of e.changedTouches) {
-    if (joy.active && t.identifier === joy.id) {
-      const rect = joyEl.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
-      let dx = (t.clientX - cx) / 45, dy = (t.clientY - cy) / 45;
-      const len = Math.hypot(dx, dy);
-      if (len > 1) { dx /= len; dy /= len; }
-      joy.dx = dx; joy.dy = dy;
-      stickEl.style.transform = `translate(${dx * 30}px, ${dy * 30}px)`;
-    } else onMove(t.clientX, t.clientY, t.identifier);
-  }
-  if (e.cancelable) e.preventDefault();
-}, { passive: false });
-
-addEventListener('touchend', e => {
-  for (const t of e.changedTouches) {
-    if (joy.active && t.identifier === joy.id) {
-      joy.active = false; joy.dx = 0; joy.dy = 0; joy.id = null;
-      stickEl.style.transform = '';
-    } else onUp(t.clientX, t.clientY, t.identifier);
-  }
-});
-}
-
-function updatePlayer(dt) {
-  let mx = 0, mz = 0;
-  if (keys.KeyW || keys.ArrowUp) mz -= 1;
-  if (keys.KeyS || keys.ArrowDown) mz += 1;
-  if (keys.KeyA || keys.ArrowLeft) mx -= 1;
-  if (keys.KeyD || keys.ArrowRight) mx += 1;
-  if (joy.active) { mx += joy.dx; mz += joy.dy; }
-  const len = Math.hypot(mx, mz);
-  if (len > 0.01) {
-    mx /= Math.max(1, len); mz /= Math.max(1, len);
-    const sin = Math.sin(yaw), cos = Math.cos(yaw);
-    // الاتجاه نسبة لزاوية الكاميرا
-    const wx = (mx * cos - mz * sin) * player.speed * dt;
-    const wz = (mx * sin + mz * cos) * player.speed * dt;
-    player.x += wx; player.z += wz;
-  }
-  player.x = Math.max(-21.5, Math.min(21.5, player.x));
-  player.z = Math.max(-13.2, Math.min(13.6, player.z));
-  // منع العدي من نص المكاتب
-  for (const d of DESKS.concat([{ x: MEET.x, z: MEET.z }])) {
-    const dx = player.x - d.x, dz = player.z - d.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 1.7 && dist > 0.001) {
-      const push = (1.7 - dist);
-      player.x += (dx / dist) * push;
-      player.z += (dz / dist) * push;
+  renderer.domElement.addEventListener('pointerdown', e => {
+    renderer.domElement.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+      downInfo = null;
+    } else {
+      downInfo = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
     }
-  }
-  camera.position.set(player.x, 1.7, player.z);
-  camera.rotation.set(pitch, yaw, 0);
-}
-
-/* ---------------- الضغط على مكتب ---------------- */
-const ray = new THREE.Raycaster();
-function handleTap(x, y) {
-  const ndc = new THREE.Vector2((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1);
-  ray.setFromCamera(ndc, camera);
-  const hits = ray.intersectObjects(clickable, true);
-  if (hits.length) {
-    let o = hits[0].object;
-    while (o && !o.userData.memberId && !o.userData.deskId && !o.userData.meetRoom) o = o.parent;
-    if (o && o.userData.memberId) openPersonCard(o.userData.memberId);
-    else if (o && o.userData.deskId) openDeskPanel(o.userData.deskId);
-    else if (o && o.userData.meetRoom) openSheet('meetingsSheet');
-  }
-}
-
-
-/* ---------------- واجهة اللوحات ---------------- */
-const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel', 'authSheet', 'personSheet', 'taskSheet'];
-function openSheet(id) {
-  sheets.forEach(s => document.getElementById(s).classList.toggle('open', s === id));
-  if (id === 'boardSheet') renderBoard();
-  if (id === 'membersSheet') renderMembers();
-  if (id === 'leadsSheet') renderLeads();
-  if (id === 'meetingsSheet') renderMeetings();
-}
-document.querySelectorAll('.sheet .close').forEach(b => b.addEventListener('click', () => openSheet(null)));
-document.getElementById('btnBoard').addEventListener('click', () => openSheet('boardSheet'));
-document.getElementById('btnMembers').addEventListener('click', () => openSheet('membersSheet'));
-document.getElementById('btnLeads').addEventListener('click', () => openSheet('leadsSheet'));
-document.getElementById('btnMeetings').addEventListener('click', () => openSheet('meetingsSheet'));
-document.getElementById('btnAuth').addEventListener('click', () => openSheet('authSheet'));
-document.getElementById('btnLogout').addEventListener('click', doLogout);
-document.getElementById('btnLogin').addEventListener('click', doLogin);
-document.getElementById('btnSignup').addEventListener('click', doSignup);
-document.getElementById('authForm').addEventListener('submit', e => e.preventDefault());
-
-function memberName(id) { const m = db.members.find(x => x.id === id); return m ? m.name : 'مش معين'; }
-function memberTeam(id) { const m = db.members.find(x => x.id === id); return m ? m.team : 'manager'; }
-
-/* ---------- كارت العضو ---------- */
-const STATUS_BADGE = { new: 'جديدة', doing: 'قيد التنفيذ', review: 'بانتظار المراجعة', done: 'مكتملة' };
-
-function taskDetailHtml(t, withBack) {
-  return `
-    ${withBack ? '<button class="btn small gray" data-pback="1" type="button">➡ رجوع للكارت</button>' : ''}
-    <div class="task st-${t.status}" style="margin-top:10px">
-      <div class="t-head">
-        <span class="t-title" style="font-size:17px">${t.title}</span>
-        <span class="status-badge sb-${t.status}">${STATUS_BADGE[t.status]}</span>
-      </div>
-      <div class="t-meta">${taskMeta(t)}</div>
-      <div class="pc-line">👤 المسؤول: <b>${memberName(t.memberId)}</b></div>
-      <div class="pc-line">الأولوية: <span class="prio" style="background:${PRIORITY_STYLE[t.priority] || '#64748b'}">${t.priority}</span></div>
-      <div class="pc-line">📅 التسليم: <b>${t.due || 'مفيش تاريخ محدد'}</b></div>
-      ${t.notes ? `<div class="t-notes">${t.notes}</div>` : '<div class="hint">مفيش ملاحظات</div>'}
-      <div class="t-actions">${taskButtons(t)}</div>
-    </div>`;
-}
-
-function openTaskDetail(taskId) {
-  const t = db.tasks.find(x => x.id === taskId);
-  if (!t) return;
-  const body = document.getElementById('taskBody');
-  body.innerHTML = taskDetailHtml(t, false);
-  body.onclick = async e => {
-    const b = e.target.closest('button[data-act]');
-    if (!b) return;
-    const t2 = db.tasks.find(x => x.id === b.dataset.id);
-    if (!t2) return;
-    const act = b.dataset.act;
-    if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
-    const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
-    const ok = await setTaskStatus(t2.id, map[act]);
-    if (!ok) return;
-    renderBoard();
-    const t3 = db.tasks.find(x => x.id === t2.id);
-    if (t3) body.innerHTML = taskDetailHtml(t3, false);
-    toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
-  };
-  openSheet('taskSheet');
-}
-
-function openPersonCard(memberId) {
-  const m = db.members.find(x => x.id === memberId);
-  if (!m) return;
-  const d = DESKS.find(x => x.id === m.desk);
-  const color = '#' + (TEAM_COLORS[m.team] || 0x334155).toString(16).padStart(6, '0');
-  const initial = (m.name || '؟').trim().charAt(0);
-  const current = db.tasks.filter(t => t.memberId === m.id && t.status !== 'done');
-  const counts = { new: 0, doing: 0, review: 0, done: 0 };
-  db.tasks.filter(t => t.memberId === m.id).forEach(t => { if (counts[t.status] !== undefined) counts[t.status]++; });
-  const body = document.getElementById('personBody');
-  body.innerHTML = `
-    <div class="pc-head">
-      <div class="pc-id">
-        <div class="pc-avatar" style="background:${color}">${initial}</div>
-        <div class="pc-who">
-          <div class="pc-name">${m.name}</div>
-          <div><span class="role-badge">${ROLE_NAMES[m.role] || m.role}</span></div>
-          <div class="pc-sub">${TEAM_NAMES[m.team] || m.team}</div>
-        </div>
-      </div>
-      <div class="pc-row">
-        <span>🪑 ${d ? d.label : 'من غير مكتب'}</span>
-        <span>🛡 ${ROLE_NAMES[m.role] || m.role}</span>
-      </div>
-      <div class="pc-counts">
-        <span class="pc-count"><i class="pc-dot d-new"></i>جديدة: ${counts.new}</span>
-        <span class="pc-count"><i class="pc-dot d-doing"></i>شغالة: ${counts.doing}</span>
-        <span class="pc-count"><i class="pc-dot d-review"></i>في المراجعة: ${counts.review}</span>
-        <span class="pc-count"><i class="pc-dot d-done"></i>خلصت: ${counts.done}</span>
-      </div>
-    </div>
-    <h3 class="pc-tasks-title">المهام الحالية (${current.length})</h3>
-    ${current.length ? current.map(t => `
-      <div class="pc-task" data-ptask="${t.id}">
-        <span class="pc-task-title">${t.title}</span>
-        <span class="status-badge sb-${t.status}">${STATUS_BADGE[t.status]}</span>
-      </div>`).join('') : '<div class="hint">مفيش مهام حالية 🎉</div>'}
-  `;
-  body.onclick = async e => {
-    const back = e.target.closest('[data-pback]');
-    if (back) { openPersonCard(memberId); return; }
-    const row = e.target.closest('[data-ptask]');
-    if (row) {
-      const t = db.tasks.find(x => x.id === row.dataset.ptask);
-      if (t) { body.innerHTML = taskDetailHtml(t, true); }
+  });
+  renderer.domElement.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist > 0 && dist > 0) zoomBy(pinchDist / dist);
+      pinchDist = dist;
       return;
     }
-    const b = e.target.closest('button[data-act]');
-    if (!b) return;
-    const t = db.tasks.find(x => x.id === b.dataset.id);
-    if (!t) return;
-    const act = b.dataset.act;
-    if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
-    const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
-    const ok = await setTaskStatus(t.id, map[act]);
-    if (!ok) return;
-    openPersonCard(memberId);
-    toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
+    if (downInfo && Math.abs(e.clientX - downInfo.x) + Math.abs(e.clientY - downInfo.y) > 6) downInfo.moved = true;
+    if (sceneMode === '3d') {
+      sph.az -= dx * 0.005;
+      sph.polar = Math.max(0.2, Math.min(1.35, sph.polar - dy * 0.005));
+    } else {
+      const scale = (topHeight * 0.85) / Math.max(1, wrap.clientHeight);
+      orbitTarget.x -= dx * scale;
+      orbitTarget.z -= dy * scale;
+      orbitTarget.x = Math.max(-16, Math.min(16, orbitTarget.x));
+      orbitTarget.z = Math.max(-10, Math.min(10, orbitTarget.z));
+    }
+  });
+  const endPointer = e => {
+    if (pointers.has(e.pointerId)) pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchDist = 0;
+    if (downInfo && !downInfo.moved && performance.now() - downInfo.t < 400) {
+      const p = canvasPos(e);
+      handleTap(p.x, p.y, p.w, p.h);
+    }
+    downInfo = null;
   };
-  openSheet('personSheet');
+  renderer.domElement.addEventListener('pointerup', endPointer);
+  renderer.domElement.addEventListener('pointercancel', endPointer);
+  renderer.domElement.addEventListener('wheel', e => {
+    e.preventDefault();
+    zoomBy(Math.exp(e.deltaY * 0.001));
+  }, { passive: false });
 }
 
-/* ---------- لوحة المهام ---------- */
-function taskButtons(t) {
-  const out = [];
-  if (t.status === 'new') out.push(`<button class="btn small" data-act="start" data-id="${t.id}">ابدأ الشغل ▶️</button>`);
-  if (t.status === 'doing') out.push(`<button class="btn small" data-act="toReview" data-id="${t.id}">خلصتها، للمراجعة 📮</button>`);
-  if (t.status === 'review') {
-    out.push(`<button class="btn small purple" data-act="approve" data-id="${t.id}" ${canApprove() ? '' : 'disabled'}>اعتماد ✅</button>`);
-    out.push(`<button class="btn small gray" data-act="backToDoing" data-id="${t.id}">ترجع تاني 🔁</button>`);
-  }
-  if (t.status === 'done') out.push(`<button class="btn small gray" data-act="reopen" data-id="${t.id}">افتحها تاني 🔁</button>`);
-  return out.join('');
+function zoomBy(f) {
+  if (sceneMode === '3d') sph.r = Math.max(14, Math.min(55, sph.r * f));
+  else topHeight = Math.max(20, Math.min(60, topHeight * f));
 }
+
+const ray = new THREE.Raycaster();
+function handleTap(x, y, w, h) {
+  const ndc = new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hits = ray.intersectObjects(clickable, true);
+  if (!hits.length) return;
+  let o = hits[0].object;
+  while (o && !o.userData.memberId && !o.userData.deskId && !o.userData.meetRoom && !o.userData.boardPanel) o = o.parent;
+  if (!o) return;
+  if (o.userData.memberId) selectMember(o.userData.memberId, true);
+  else if (o.userData.boardPanel) showView('board');
+  else if (o.userData.meetRoom) showView('meetings');
+  else if (o.userData.deskId) openDeskModal(o.userData.deskId);
+}
+
+document.getElementById('btn3d').addEventListener('click', () => {
+  sceneMode = '3d';
+  document.getElementById('btn3d').classList.add('active');
+  document.getElementById('btn2d').classList.remove('active');
+  orbitTarget.set(0, 0, 1);
+  resizeRenderer();
+});
+document.getElementById('btn2d').addEventListener('click', () => {
+  sceneMode = '2d';
+  document.getElementById('btn2d').classList.add('active');
+  document.getElementById('btn3d').classList.remove('active');
+  orbitTarget.set(0, 0, 1);
+  resizeRenderer();
+});
+
+/* ---------------- حلقة الرسم ---------------- */
+let lastT = performance.now();
+function loop(now) {
+  const t = now / 1000;
+  for (const id in avatarGroups) {
+    avatarGroups[id].position.y = (avatarBaseY[id] || 0) + Math.sin(t * 1.5 + id.charCodeAt(1)) * 0.045;
+  }
+  if (renderer && document.getElementById('view-office').classList.contains('active')) {
+    applyCamera();
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(loop);
+}
+if (renderer) requestAnimationFrame(loop);
+
+/* ---------------- أدوات مساعدة ---------------- */
+function memberName(id) { const m = db.members.find(x => x.id === id); return m ? m.name : 'مش معين'; }
+function memberTeam(id) { const m = db.members.find(x => x.id === id); return m ? m.team : 'manager'; }
+function openCount(id) { return db.tasks.filter(t => t.memberId === id && t.status !== 'done').length; }
+function todayStr() { return new Date().toISOString().slice(0, 10); }
+function isLate(t) { return t.status !== 'done' && t.due && t.due < todayStr(); }
 
 const PRIORITY_STYLE = { 'عالية': '#dc2626', 'متوسطة': '#b45309', 'منخفضة': '#64748b' };
-function taskMeta(t) {
-  const bits = [`<span class="chip ${memberTeam(t.memberId)}">${memberName(t.memberId)}</span>`];
-  if (t.priority) bits.push(`<span class="prio" style="background:${PRIORITY_STYLE[t.priority] || '#64748b'}">${t.priority}</span>`);
-  if (t.due) {
-    const late = t.status !== 'done' && t.due < new Date().toISOString().slice(0, 10);
-    bits.push(`<span class="due${late ? ' late' : ''}">📅 ${t.due}${late ? ' (متأخرة)' : ''}</span>`);
-  }
-  return bits.join(' ');
+
+function dueHtml(t) {
+  if (!t.due) return '';
+  if (isLate(t)) return `<div><span class="k">تاريخ التسليم: </span><span class="v due-late">${t.due} — متأخرة</span></div>`;
+  if (t.due === todayStr() && t.status !== 'done') return `<div><span class="k">تاريخ التسليم: </span><span class="v due-today">${t.due} — مستحق اليوم</span></div>`;
+  return `<div><span class="k">تاريخ التسليم: </span><span class="v">${t.due}</span></div>`;
 }
 
-/* كارت مهمة موحد — حد علوي ملوّن حسب الحالة + صف عنوان فيه شارة الحالة + ميتا + ملاحظات + أزرار.
-   الكارت clickable وبيفتح شيت التفاصيل — opts:
-   titlePrefix: بادئة للعنوان (زي ✅)، showMine: علّم مهام المدير،
-   statusPrefix: الحالة قبل الميتا (لوحة المكتب)،
-   extraClass: كلاس زيادة (زي big-card في عرض الكروت). */
-function taskCard(t, opts = {}) {
-  const meta = opts.statusPrefix ? `${STATUS_LABEL[t.status]} — ${taskMeta(t)}` : taskMeta(t);
+function taskRows(t) {
   return `
-    <div class="task st-${t.status} clickable${opts.extraClass ? ' ' + opts.extraClass : ''}" data-task="${t.id}">
-      <div class="t-head">
-        <span class="t-title">${opts.titlePrefix || ''}${t.title}</span>
-        <span class="status-badge sb-${t.status}">${STATUS_BADGE[t.status]}</span>
+    ${t.project ? `<div><span class="k">المشروع: </span><span class="v">${t.project}</span></div>` : ''}
+    <div><span class="k">المسؤول عن التسليم: </span><span class="v">${memberName(t.memberId)}</span></div>
+    ${dueHtml(t)}
+    ${t.output ? `<div><span class="k">المخرج المطلوب: </span><span class="v">${t.output}</span></div>` : ''}`;
+}
+
+/* كارت مهمة موحد — زي كارت المساحة: عنوان + صفوف تعريف + بانر قرار + أزرار */
+function taskCard(t) {
+  const hos = handovers.filter(h => h.taskId === t.id);
+  return `
+    <div class="task" data-task="${t.id}">
+      <div class="t-title">${t.title}${t.mine ? ' 📌' : ''}</div>
+      <div class="t-rows">
+        ${taskRows(t)}
+        <div><span class="k">الحالة: </span><span class="v">${STATUS_LABEL[t.status]}</span></div>
       </div>
-      <div class="t-meta">${meta}${opts.showMine && t.mine ? ' 📌 مهمة المدير' : ''}</div>
+      ${t.status === 'review' ? '<div class="decision-banner">⏳ مستنية قرار المالك</div>' : ''}
       ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
-      <div class="t-actions">${taskButtons(t)}</div>
+      ${hos.length ? `<button class="handover-link" data-hist="${t.id}" type="button">سجل التسليم (${hos.length}) ▾</button><div class="handover-list" id="hist-${t.id}" style="display:none">${hos.map(h => `<div>🔁 ${memberName(h.fromMemberId)} ← ${memberName(h.toMemberId)} — ${h.at}</div>`).join('')}</div>` : ''}
+      <div class="t-actions">
+        <select data-move="${t.id}" title="نقل إلى">
+          ${STATUS.map(s => `<option value="${s.id}" ${s.id === t.status ? 'selected' : ''}>${STATUS_SHORT[s.id]}</option>`).join('')}
+        </select>
+        <button class="btn small gray" data-act="handover" data-id="${t.id}" type="button">تسليم لقسم آخر 🔁</button>
+        <button class="btn small gray" data-act="edit" data-id="${t.id}" type="button">تعديل ✏️</button>
+      </div>
     </div>`;
 }
 
-let boardTab = 'team'; // team | ahmed | daily | done
-let boardView = 'cols'; // cols | cards
-document.getElementById('tabTeam').addEventListener('click', () => { boardTab = 'team'; renderBoard(); });
-document.getElementById('tabAhmed').addEventListener('click', () => { boardTab = 'ahmed'; renderBoard(); });
-document.getElementById('tabDaily').addEventListener('click', () => { boardTab = 'daily'; renderBoard(); });
-document.getElementById('tabDone').addEventListener('click', () => { boardTab = 'done'; renderBoard(); });
-document.getElementById('btnViewCols').addEventListener('click', () => { boardView = 'cols'; renderBoard(); });
-document.getElementById('btnViewCards').addEventListener('click', () => { boardView = 'cards'; renderBoard(); });
-document.getElementById('btnClientView').addEventListener('click', () => {
-  const on = document.body.classList.toggle('client-view');
-  document.getElementById('btnClientView').classList.toggle('active', on);
-  toast(on ? 'وضع العرض للعميل 👔 — قراءة بس، من غير أزرار تعديل' : 'رجعنا للوضع العادي');
+/* معالجة ضغطات كروت المهام (نقل الحالة / تسليم / تعديل / فتح التفاصيل / سجل التسليم) */
+async function handleTaskClick(e, container) {
+  const histBtn = e.target.closest('[data-hist]');
+  if (histBtn) {
+    const list = document.getElementById('hist-' + histBtn.dataset.hist);
+    if (list) list.style.display = list.style.display === 'none' ? 'grid' : 'none';
+    return true;
+  }
+  const b = e.target.closest('button[data-act]');
+  if (b) {
+    const t = db.tasks.find(x => x.id === b.dataset.id);
+    if (!t) return true;
+    if (b.dataset.act === 'edit') { openTaskEdit(t.id); return true; }
+    if (b.dataset.act === 'handover') { openTaskModal(t.id, true); return true; }
+    return true;
+  }
+  const sel = e.target.closest('select[data-move]');
+  if (sel) return true; // التغيير بيتعالج في حدث change
+  const card = e.target.closest('.task[data-task]');
+  if (card) { openTaskModal(card.dataset.task, false); return true; }
+  return false;
+}
+
+document.addEventListener('change', async e => {
+  const sel = e.target.closest('select[data-move]');
+  if (!sel) return;
+  const t = db.tasks.find(x => x.id === sel.dataset.move);
+  if (!t) return;
+  if (sel.value === 'done' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); sel.value = t.status; return; }
+  const ok = await setTaskStatus(t.id, sel.value);
+  if (!ok) { sel.value = t.status; return; }
+  renderAll();
+  toast(`المهمة بقت: ${STATUS_LABEL[sel.value]}`);
 });
 
+/* ---------------- لوحة اليوم ---------------- */
+function renderToday() {
+  const today = todayStr();
+  const late = db.tasks.filter(t => t.status !== 'done' && t.due && t.due < today);
+  const dueToday = db.tasks.filter(t => t.status !== 'done' && t.due === today);
+  const waiting = db.tasks.filter(t => t.status === 'review');
+  const badge = document.getElementById('todayBadge');
+  const n = late.length + waiting.length;
+  badge.style.display = n ? '' : 'none';
+  badge.textContent = n;
+  const sec = (dot, label, list) => `
+    <div class="day-sec">
+      <h3><span class="day-dot ${dot}"></span> ${label} <span class="count">${list.length}</span></h3>
+      <div class="cards-grid">${list.length ? list.map(t => taskCard(t)).join('') : '<div class="empty">مفيش حاجة هنا.</div>'}</div>
+    </div>`;
+  document.getElementById('todaySections').innerHTML =
+    sec('late', 'متأخرة', late) +
+    sec('due', 'مستحقة النهارده', dueToday) +
+    sec('wait', 'مستنية قرار', waiting);
+}
+
+/* ---------------- لوحة المهام (4 أعمدة) ---------------- */
 function renderBoard() {
   const hint = document.getElementById('taskFormHint');
   hint.textContent = canAssign() ? '' : denyMsg('مشرف أو مدير عشان تكلف مهمة');
-  document.querySelector('#taskForm .btn').disabled = !canAssign();
-  document.getElementById('tabTeam').classList.toggle('purple', boardTab === 'team');
-  document.getElementById('tabAhmed').classList.toggle('purple', boardTab === 'ahmed');
-  document.getElementById('tabDaily').classList.toggle('purple', boardTab === 'daily');
-  document.getElementById('tabDone').classList.toggle('purple', boardTab === 'done');
+  document.getElementById('taskFormBtn').disabled = !canAssign();
 
   const sel = document.getElementById('taskMember');
+  const prev = sel.value;
   sel.innerHTML = db.members.map(m => `<option value="${m.id}">${m.name} (${TEAM_NAMES[m.team] || m.team})</option>`).join('');
+  if (prev && db.members.some(m => m.id === prev)) sel.value = prev;
 
-  const board = document.getElementById('board');
-  if (boardTab === 'done') {
-    const done = db.tasks.filter(t => t.status === 'done').slice().reverse();
-    board.innerHTML = done.length ? done.map(t => taskCard(t, { titlePrefix: '✅ ', showMine: true })).join('') : '<div class="hint">لسه مفيش تسليمات</div>';
-    return;
-  }
-  if (boardTab === 'daily') {
-    const today = new Date().toISOString().slice(0, 10);
-    const late = db.tasks.filter(t => t.status !== 'done' && t.due && t.due < today);
-    const dueToday = db.tasks.filter(t => t.status !== 'done' && t.due === today);
-    const waiting = db.tasks.filter(t => t.status === 'review');
-    const daySec = (cls, icon, label, list) => `
-      <div class="day-sec ${cls}">
-        <h3>${icon} ${label} <span class="count">${list.length}</span></h3>
-        ${list.length ? list.map(t => taskCard(t)).join('') : '<div class="hint">مفيش حاجة هنا</div>'}
-      </div>`;
-    board.innerHTML = daySec('late', '⏰', 'متأخرة', late)
-      + daySec('today', '📅', 'مستحقة النهارده', dueToday)
-      + daySec('wait', '👀', 'مستنية قرار', waiting);
-    return;
-  }
-  const pool = boardTab === 'daily'
-    ? db.tasks.filter(t => t.status === 'new' || t.status === 'doing')
-    : db.tasks.filter(t => boardTab === 'ahmed' ? t.mine : !t.mine);
-  document.getElementById('btnViewCols').classList.toggle('purple', boardView === 'cols');
-  document.getElementById('btnViewCards').classList.toggle('purple', boardView === 'cards');
-  if (boardView === 'cards') {
-    const order = { new: 0, doing: 1, review: 2, done: 3 };
-    const pr = { 'عالية': 0, 'متوسطة': 1, 'منخفضة': 2 };
-    const sorted = pool.slice().sort((a, b) => (order[a.status] - order[b.status]) || ((pr[a.priority] ?? 1) - (pr[b.priority] ?? 1)));
-    board.innerHTML = '<div class="cards-grid">' + (sorted.map(t => taskCard(t, { extraClass: 'big-card' })).join('') || '<div class="hint">مفيش مهام هنا</div>') + '</div>';
-    return;
-  }
-  board.innerHTML = STATUS.map(s => {
+  const pool = db.tasks.filter(t => boardFilter === 'all' ? true : boardFilter === 'mine' ? t.mine : !t.mine);
+  document.getElementById('boardGrid').innerHTML = STATUS.map(s => {
     const tasks = pool.filter(t => t.status === s.id);
-    const cards = tasks.map(t => taskCard(t)).join('') || '<div class="hint">مفيش مهام هنا</div>';
-    return `<div class="col c-${s.id}"><h3>${s.label} <span class="count-pill">${tasks.length}</span></h3>${cards}</div>`;
+    return `<div class="col"><h3>${s.label} <span class="count-pill">${tasks.length}</span></h3>
+      <div class="tasks">${tasks.length ? tasks.map(t => taskCard(t)).join('') : '<div class="empty">مفيش مهام هنا.</div>'}</div></div>`;
   }).join('');
 }
 
-async function addTask(title, memberId, mine, priority, due, notes) {
-  if (remote.ok) {
-    const { error } = await sb.from('office_tasks').insert({ title, member_id: memberId || null, mine: !!mine, priority: priority || 'متوسطة', due_date: due || null, notes: notes || '' });
-    if (error) { toast('المهمة متسجلتش على السيرفر ❌'); return false; }
-    await refresh(); return true;
-  }
-  db.tasks.push({ id: uid('t'), title, memberId, status: 'new', mine, priority: priority || 'متوسطة', due: due || '', notes: notes || '' }); save(); return true;
-}
+/* مستمعا ضغطات كروت المهام — مرة واحدة على مستوى الصفحة */
+document.getElementById('view-today').addEventListener('click', e => handleTaskClick(e));
+document.getElementById('view-board').addEventListener('click', e => handleTaskClick(e));
 
-async function setTaskStatus(id, status) {
-  if (remote.ok) {
-    const { error } = await sb.from('office_tasks').update({ status }).eq('id', id);
-    if (error) { toast('التعديل متمش — السيرفر رفضه ❌'); return false; }
-    await refresh(); return true;
-  }
-  const t = db.tasks.find(x => x.id === id); if (t) { t.status = status; save(); }
-  return true;
-}
+document.getElementById('boardFilter').addEventListener('change', e => { boardFilter = e.target.value; renderBoard(); });
 
-document.getElementById('taskForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
-  const title = document.getElementById('taskTitle').value.trim();
-  const memberId = document.getElementById('taskMember').value;
-  const mine = document.getElementById('taskMine').checked;
-  const priority = document.getElementById('taskPriority').value;
-  const due = document.getElementById('taskDue').value;
-  const notes = document.getElementById('taskNotes').value.trim();
-  if (!title) return;
-  const ok = await addTask(title, memberId, mine, priority, due, notes);
-  if (!ok) return;
-  document.getElementById('taskTitle').value = '';
-  document.getElementById('taskMine').checked = false;
-  document.getElementById('taskDue').value = '';
-  document.getElementById('taskNotes').value = '';
-  renderBoard();
-  toast(`اتكلفت المهمة لـ ${memberName(memberId)} ✅`);
+/* ---------------- الأعضاء وكارت العضو ---------------- */
+function renderDeptChips() {
+  document.getElementById('deptChips').innerHTML = ['manager', 'hanafi', 'muse'].map(team => {
+    const c = TEAM_CSS[team];
+    const active = deptFilter === team;
+    const style = active
+      ? `border-color:${c};background:${c};color:#fff`
+      : `border-color:${c};background:${c}4d`;
+    return `<button class="dept-chip ${active ? 'active' : ''}" style="${style}" data-team="${team}" type="button">${TEAM_NAMES[team]}</button>`;
+  }).join('');
+}
+document.getElementById('deptChips').addEventListener('click', e => {
+  const chip = e.target.closest('[data-team]');
+  if (!chip) return;
+  const team = chip.dataset.team;
+  deptFilter = deptFilter === team ? null : team;
+  const zone = ZONES.find(z => z.team === team);
+  if (deptFilter && zone) {
+    orbitTarget.set(zone.x, 0, 0.75);
+    if (sceneMode === '3d') sph.r = Math.min(sph.r, 26);
+  } else {
+    orbitTarget.set(0, 0, 1);
+  }
+  renderDeptChips();
+  renderMembers();
 });
 
-document.getElementById('board').addEventListener('click', async e => {
-  const b = e.target.closest('button[data-act]');
-  if (!b) {
-    const card = e.target.closest('.task[data-task]');
-    if (card) openTaskDetail(card.dataset.task);
-    return;
-  }
-  const t = db.tasks.find(x => x.id === b.dataset.id);
-  if (!t) return;
-  const act = b.dataset.act;
-  if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
-  const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
-  const ok = await setTaskStatus(t.id, map[act]);
-  if (!ok) return;
-  renderBoard();
-  if (act === 'approve') toast('اتعملت مراجعة واتعتمدت ✅');
-  else toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
-});
-
-/* ---------- الأعضاء وروابط الدعوة ---------- */
-function fillDeskOptions(sel) {
-  sel.innerHTML = '<option value="">من غير مكتب</option>' +
-    DESKS.filter(d => d.team !== 'manager').map(d => {
-      const taken = db.members.find(m => m.desk === d.id);
-      return `<option value="${d.id}">${TEAM_NAMES[d.team]} — ${d.label}${taken ? ' (فيه حد عليه)' : ''}</option>`;
-    }).join('');
+function selectMember(id, scroll) {
+  if (!db.members.some(m => m.id === id)) return;
+  selectedMemberId = id;
+  syncAvatars();
+  renderMembers();
+  if (scroll) document.getElementById('personCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function renderMembers() {
   const hint = document.getElementById('memberFormHint');
   hint.textContent = canAddMember() ? '' : denyMsg('مدير عشان تضيف عضو يدوي');
-  document.querySelector('#memberForm .btn').disabled = !canAddMember();
-
+  document.getElementById('memberFormBtn').disabled = !canAddMember();
   document.getElementById('inviteCard').style.display = canAssign() ? '' : 'none';
-  document.getElementById('membersList').onclick = e => {
-    const row = e.target.closest('[data-person]');
-    if (row) openPersonCard(row.dataset.person);
-  };
+
   fillDeskOptions(document.getElementById('memberDesk'));
   fillDeskOptions(document.getElementById('inviteDesk'));
 
-  const list = document.getElementById('membersList');
-  list.innerHTML = ['hanafi', 'muse', 'manager'].map(team => {
-    const rows = db.members.filter(m => m.team === team).map(m => {
-      const d = DESKS.find(x => x.id === m.desk);
-      return `<div class="member-row clickable" data-person="${m.id}" title="اضغط عشان تفتح كارت العضو">
-        <div class="info"><span class="chip ${m.team}">${m.name}</span> <span class="role-badge">${ROLE_NAMES[m.role] || m.role}</span>
-        <div class="sub">${d ? 'مكتب: ' + d.label : 'من غير مكتب'}${m.userId ? ' — معاه حساب دخول ✅' : ''}</div></div>
-      </div>`;
-    }).join('');
-    return `<div class="card"><b>${TEAM_NAMES[team]}</b>${rows || '<div class="hint">مفيش أعضاء</div>'}</div>`;
-  }).join('');
+  const q = (document.getElementById('memberSearch').value || '').trim();
+  const list = db.members.filter(m => {
+    if (deptFilter && m.team !== deptFilter) return false;
+    if (q && !(m.name.includes(q) || (TEAM_NAMES[m.team] || '').includes(q))) return false;
+    return true;
+  });
+  document.getElementById('membersGrid').innerHTML = list.map(m => {
+    const av = AVAIL[memberAvail(m.id)] || AVAIL.available;
+    const d = DESKS.find(x => x.id === m.desk);
+    return `<button class="member-card ${selectedMemberId === m.id ? 'selected' : ''}" data-person="${m.id}" type="button">
+      <span class="avatar" style="background:${TEAM_CSS[m.team]}">${(m.name || '؟').trim().charAt(0)}<span class="avail-dot" style="background:${av.color}"></span></span>
+      <span style="min-width:0">
+        <span class="m-name">${m.name}</span><br>
+        <span class="m-sub">${ROLE_NAMES[m.role] || m.role} — ${TEAM_NAMES[m.team] || m.team} — ${av.label} — ${openCount(m.id)} مهام مفتوحة${d ? ' — ' + d.label : ''}</span>
+      </span>
+    </button>`;
+  }).join('') || '<div class="empty">مفيش أعضاء مطابقين.</div>';
+
+  renderPersonCard();
 }
 
-document.getElementById('memberForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (!canAddMember()) { toast(denyMsg('مدير')); return; }
-  const name = document.getElementById('memberName').value.trim();
-  if (!name) return;
-  const member = {
-    name,
-    team: document.getElementById('memberTeam').value,
-    role: document.getElementById('memberRole').value,
-    desk: document.getElementById('memberDesk').value || null,
-  };
-  if (remote.ok) {
-    const { error } = await sb.from('office_members').insert(member);
-    if (error) { toast('العضو متسجلش على السيرفر ❌'); return; }
-    await refresh();
-  } else {
-    db.members.push({ id: uid('u'), ...member }); save();
-    syncAvatars();
+function fillDeskOptions(sel) {
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">من غير مكتب</option>' +
+    DESKS.filter(d => d.team !== 'manager').map(d => {
+      const taken = db.members.find(m => m.desk === d.id);
+      return `<option value="${d.id}">${TEAM_NAMES[d.team]} — ${d.label}${taken ? ' (فيه حد عليه)' : ''}</option>`;
+    }).join('');
+  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+
+document.getElementById('membersGrid').addEventListener('click', e => {
+  const row = e.target.closest('[data-person]');
+  if (row) selectMember(row.dataset.person, false);
+});
+document.getElementById('memberSearch').addEventListener('input', renderMembers);
+
+function renderPersonCard() {
+  const el = document.getElementById('personCard');
+  const m = db.members.find(x => x.id === selectedMemberId);
+  if (!m) {
+    el.innerHTML = `<div style="border:1.5px dashed var(--border);border-radius:12px;padding:20px;text-align:center;color:var(--dim);font-size:14px">اضغط على أي عضو عشان تفتح كارتته 👆</div>`;
+    return;
   }
-  document.getElementById('memberName').value = '';
-  renderMembers();
-  toast(`اتضاف ${name} لـ ${TEAM_NAMES[member.team]} ✅`);
+  const d = DESKS.find(x => x.id === m.desk);
+  const av = AVAIL[memberAvail(m.id)] || AVAIL.available;
+  const current = db.tasks.filter(t => t.memberId === m.id && t.status !== 'done');
+  const counts = { new: 0, doing: 0, review: 0, done: 0 };
+  db.tasks.filter(t => t.memberId === m.id).forEach(t => { if (counts[t.status] !== undefined) counts[t.status]++; });
+  el.innerHTML = `
+    <div class="pc-top">
+      <span class="pc-avatar" style="background:${TEAM_CSS[m.team]}">${(m.name || '؟').trim().charAt(0)}</span>
+      <div>
+        <div class="pc-name">${m.name}</div>
+        <div><span class="role-badge">${ROLE_NAMES[m.role] || m.role}</span> <span class="role-badge">${TEAM_NAMES[m.team] || m.team}</span></div>
+      </div>
+    </div>
+    <div class="pc-line"><span class="dot" style="background:${av.color}"></span> ${av.label}
+      <select id="availSel" style="width:auto;padding:4px 8px;font-size:12px">
+        ${Object.entries(AVAIL).map(([k, v]) => `<option value="${k}" ${k === memberAvail(m.id) ? 'selected' : ''}>${v.label}</option>`).join('')}
+      </select>
+    </div>
+    <div class="pc-line">🪑 ${d ? d.label : 'من غير مكتب'}</div>
+    <div class="pc-line">📊 جديدة: ${counts.new} • شغالة: ${counts.doing} • في المراجعة: ${counts.review} • خلصت: ${counts.done}</div>
+    <div class="pc-actions row-flex" style="margin-top:10px">
+      <button class="btn small" id="btnTaskFor" type="button">➕ مهمة جديدة له</button>
+      <button class="btn small gray" id="btnEditMember" type="button">تعديل العضو ✏️</button>
+    </div>
+    <h3 class="pc-tasks-title">المهام الحالية (${current.length})</h3>
+    ${current.length ? current.map(t => `
+      <div class="pc-task" data-ptask="${t.id}">
+        <span>${t.title}</span>
+        <span class="status-text">${STATUS_SHORT[t.status]}${t.due ? ' — ' + t.due : ''}</span>
+      </div>`).join('') : '<div class="hint">مفيش مهام حالية 🎉</div>'}
+  `;
+  document.getElementById('availSel').addEventListener('change', e => {
+    availMap[m.id] = e.target.value;
+    saveAvail();
+    syncAvatars();
+    renderMembers();
+  });
+  document.getElementById('btnTaskFor').addEventListener('click', () => {
+    showView('board');
+    document.getElementById('taskFormCard').style.display = '';
+    resetTaskForm();
+    document.getElementById('taskMember').value = m.id;
+    document.getElementById('taskTitle').focus();
+  });
+  document.getElementById('btnEditMember').addEventListener('click', () => openMemberEdit(m.id));
+}
+
+document.getElementById('personCard').addEventListener('click', e => {
+  const row = e.target.closest('[data-ptask]');
+  if (row) openTaskModal(row.dataset.ptask, false);
 });
 
-document.getElementById('btnInvite').addEventListener('click', async () => {
-  if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
-  if (!remote.ok || !session) { toast('لينكات الدعوة شغالة بس والسيرفر متاح وإنت داخل بحسابك'); return; }
-  const team = document.getElementById('inviteTeam').value;
-  const role = document.getElementById('inviteRole').value;
-  const desk = document.getElementById('inviteDesk').value || null;
-  const { data, error } = await sb.from('office_invites')
-    .insert({ team, role, desk, created_by: session.user.id })
-    .select('token').single();
-  if (error) { toast('اللينك معملتش ❌'); return; }
-  const link = SITE_URL + '?invite=' + data.token;
-  const out = document.getElementById('inviteOut');
-  out.innerHTML = `ابعت اللينك ده للعضو الجديد (يستخدم مرة واحدة):<br><b dir="ltr" style="font-size:12px;word-break:break-all">${link}</b>`;
-  try { await navigator.clipboard.writeText(link); toast('اللينك اتنسخ 📋'); }
-  catch (e) { toast('اللينك جاهز تحت — انسخه وابعته'); }
-});
-
-/* ---------- الليدز ---------- */
+/* ---------------- الليدز ---------------- */
 function renderLeads() {
   const hint = document.getElementById('leadFormHint');
   hint.textContent = canLead() ? '' : denyMsg('مشرف أو مدير عشان تضيف ليد');
   document.querySelector('#leadForm .btn').disabled = !canLead();
-
-  const list = document.getElementById('leadsList');
-  list.innerHTML = db.leads.map(l => `
-    <div class="lead-row card">
+  document.getElementById('leadsList').innerHTML = db.leads.map(l => `
+    <div class="card lead-row">
       <div class="info"><b>${l.name}</b>
         <div class="sub">المصدر: ${l.source}${l.notes ? ' — ' + l.notes : ''}</div>
       </div>
-      <button class="btn small gray" data-lead="${l.id}">${l.stage} ⬅</button>
-    </div>`).join('') || '<div class="hint">مفيش ليدز لسه</div>';
+      <button class="btn small gray" data-lead="${l.id}" type="button">${l.stage} ⬅</button>
+    </div>`).join('') || '<div class="empty">مفيش ليدز لسه</div>';
 }
 
 document.getElementById('leadForm').addEventListener('submit', async e => {
@@ -957,18 +1028,14 @@ document.getElementById('leadForm').addEventListener('submit', async e => {
   if (!canLead()) { toast(denyMsg('مشرف أو مدير')); return; }
   const name = document.getElementById('leadName').value.trim();
   if (!name) return;
-  const lead = {
-    name,
-    channel: document.getElementById('leadSource').value,
-    note: document.getElementById('leadNotes').value.trim(),
-    stage: 'جديد',
-  };
+  const lead = { name, channel: document.getElementById('leadSource').value, note: document.getElementById('leadNotes').value.trim(), stage: 'جديد' };
   if (remote.ok) {
     const { error } = await sb.from('office_leads').insert(lead);
     if (error) { toast('الليد متسجلش على السيرفر ❌'); return; }
     await refresh();
   } else {
-    db.leads.push({ id: uid('l'), name: lead.name, source: lead.channel, notes: lead.note, stage: lead.stage }); save();
+    db.leads.push({ id: uid('l'), name: lead.name, source: lead.channel, notes: lead.note, stage: lead.stage });
+    save();
   }
   document.getElementById('leadName').value = '';
   document.getElementById('leadNotes').value = '';
@@ -993,18 +1060,26 @@ document.getElementById('leadsList').addEventListener('click', async e => {
   renderLeads();
 });
 
-/* ---------- الاجتماعات ---------- */
+/* ---------------- الاجتماعات + كارت آخر اجتماع تحت المشهد ---------------- */
 function renderMeetings() {
   const hint = document.getElementById('meetingFormHint');
   hint.textContent = canLead() ? '' : denyMsg('مشرف أو مدير عشان تسجل اجتماع');
   document.querySelector('#meetingForm .btn').disabled = !canLead();
-
-  const list = document.getElementById('meetingsList');
-  list.innerHTML = db.meetings.slice().reverse().map(g => `
-    <div class="card">
+  document.getElementById('meetingsList').innerHTML = db.meetings.slice().reverse().map(g => `
+    <div class="card meeting-item">
       <b>${g.title}</b> <span class="role-badge">${g.date || ''}</span>
-      <div class="sub" style="margin-top:5px;font-size:13px;color:#475569">${g.notes || ''}</div>
-    </div>`).join('') || '<div class="hint">مفيش اجتماعات متسجلة</div>';
+      <div class="sub">${g.notes || ''}</div>
+    </div>`).join('') || '<div class="empty">مفيش اجتماعات متسجلة</div>';
+  renderMeetingCard();
+}
+
+function renderMeetingCard() {
+  const latest = db.meetings.slice().reverse()[0];
+  document.getElementById('meetingCard').innerHTML = latest ? `
+    <div class="card" style="margin-top:12px">
+      <b>🤝 ${latest.title}</b> <span class="role-badge">${latest.date || ''}</span>
+      <div class="sub" style="margin-top:5px;font-size:13px;color:var(--dim)">${latest.notes || ''}</div>
+    </div>` : '';
 }
 
 document.getElementById('meetingForm').addEventListener('submit', async e => {
@@ -1018,7 +1093,8 @@ document.getElementById('meetingForm').addEventListener('submit', async e => {
     if (error) { toast('الاجتماع متسجلش على السيرفر ❌'); return; }
     await refresh();
   } else {
-    db.meetings.push({ id: uid('g'), title, date: new Date().toISOString().slice(0, 10), notes }); save();
+    db.meetings.push({ id: uid('g'), title, date: new Date().toISOString().slice(0, 10), notes });
+    save();
   }
   document.getElementById('meetingTitle').value = '';
   document.getElementById('meetingNotes').value = '';
@@ -1026,71 +1102,302 @@ document.getElementById('meetingForm').addEventListener('submit', async e => {
   toast('اتسجل الاجتماع ✅');
 });
 
-/* ---------- لوحة المكتب من المشهد ---------- */
-function openDeskPanel(deskId) {
+/* ---------------- عمليات المهام ---------------- */
+async function addTask(data) {
+  if (remote.ok) {
+    // الحفظ البعيد على الأعمدة الحالية بس (المشروع والمخرج محلي بس — شوف ملاحظة الـ migration)
+    const { error } = await sb.from('office_tasks').insert({ title: data.title, member_id: data.memberId || null, mine: !!data.mine, priority: data.priority || 'متوسطة', due_date: data.due || null, notes: data.notes || '' });
+    if (error) { toast('المهمة متسجلتش على السيرفر ❌'); return false; }
+    await refresh();
+    return true;
+  }
+  db.tasks.push({ id: uid('t'), title: data.title, memberId: data.memberId, status: 'new', mine: !!data.mine, priority: data.priority || 'متوسطة', due: data.due || '', notes: data.notes || '', project: data.project || '', output: data.output || '' });
+  save();
+  return true;
+}
+
+async function setTaskStatus(id, status) {
+  if (remote.ok) {
+    const { error } = await sb.from('office_tasks').update({ status }).eq('id', id);
+    if (error) { toast('التعديل متمش — السيرفر رفضه ❌'); return false; }
+    await refresh();
+    return true;
+  }
+  const t = db.tasks.find(x => x.id === id);
+  if (t) { t.status = status; save(); }
+  return true;
+}
+
+async function updateTask(id, data) {
+  if (remote.ok) {
+    const { error } = await sb.from('office_tasks').update({ title: data.title, member_id: data.memberId || null, mine: !!data.mine, priority: data.priority || 'متوسطة', due_date: data.due || null, notes: data.notes || '' }).eq('id', id);
+    if (error) { toast('التعديل متمش — السيرفر رفضه ❌'); return false; }
+    await refresh();
+    return true;
+  }
+  const t = db.tasks.find(x => x.id === id);
+  if (!t) return false;
+  Object.assign(t, { title: data.title, memberId: data.memberId, mine: !!data.mine, priority: data.priority || 'متوسطة', due: data.due || '', notes: data.notes || '', project: data.project || '', output: data.output || '' });
+  save();
+  return true;
+}
+
+async function handoverTask(taskId, toMemberId) {
+  const t = db.tasks.find(x => x.id === taskId);
+  if (!t) return false;
+  const fromId = t.memberId;
+  if (remote.ok) {
+    const { error } = await sb.from('office_tasks').update({ member_id: toMemberId }).eq('id', taskId);
+    if (error) { toast('التسليم متمش — السيرفر رفضه ❌'); return false; }
+  } else {
+    t.memberId = toMemberId;
+    save();
+  }
+  handovers.push({ id: uid('h'), taskId, taskTitle: t.title, fromMemberId: fromId, toMemberId, at: new Date().toISOString().slice(0, 16).replace('T', ' ') });
+  saveHandovers();
+  if (remote.ok) await refresh();
+  return true;
+}
+
+/* ---------------- نافذة تفاصيل المهمة (عرض + تعديل + تسليم) ---------------- */
+function openTaskModal(taskId, showHandover) {
+  const t = db.tasks.find(x => x.id === taskId);
+  if (!t) return;
+  const body = document.getElementById('taskModalBody');
+  const hos = handovers.filter(h => h.taskId === t.id);
+  const others = db.members.filter(m => m.team !== memberTeam(t.memberId));
+  body.innerHTML = `
+    <div class="task" style="cursor:default">
+      <div class="t-title" style="font-size:17px">${t.title}${t.mine ? ' 📌' : ''}</div>
+      <div class="t-rows">${taskRows(t)}
+        <div><span class="k">الحالة: </span><span class="v">${STATUS_LABEL[t.status]}</span></div>
+      </div>
+      ${t.status === 'review' ? '<div class="decision-banner">⏳ مستنية قرار المالك</div>' : ''}
+      ${t.notes ? `<div class="t-notes">${t.notes}</div>` : '<div class="hint">مفيش ملاحظات</div>'}
+      <div class="t-actions">
+        ${t.status === 'new' ? `<button class="btn small" data-mact="start" type="button">ابدأ الشغل ▶️</button>` : ''}
+        ${t.status === 'doing' ? `<button class="btn small" data-mact="toReview" type="button">خلصتها، للمراجعة 📮</button>` : ''}
+        ${t.status === 'review' ? `<button class="btn small" data-mact="approve" type="button">اعتماد ✅</button><button class="btn small gray" data-mact="backToDoing" type="button">ترجع تاني 🔁</button>` : ''}
+        ${t.status === 'done' ? `<button class="btn small gray" data-mact="reopen" type="button">افتحها تاني 🔁</button>` : ''}
+        <button class="btn small gray" data-mact="edit" type="button">تعديل ✏️</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <b>🔁 تسليم لقسم آخر</b>
+      <label>المسؤول الجديد (من فريق تاني)</label>
+      <select id="handoverTo">${others.map(m => `<option value="${m.id}">${m.name} (${TEAM_NAMES[m.team]})</option>`).join('')}</select>
+      <button class="btn" id="btnDoHandover" type="button">أكّد التسليم</button>
+      ${hos.length ? `<div class="handover-list" style="margin-top:10px">${hos.map(h => `<div>🔁 ${memberName(h.fromMemberId)} ← ${memberName(h.toMemberId)} — ${h.at}</div>`).join('')}</div>` : '<div class="hint">مفيش تسليمات مسجلة للمهمة دي.</div>'}
+      <div class="hint">سجل التسليم بيتحفظ محليًا بس لحد ما يتعمل جدول office_handovers في Supabase.</div>
+    </div>`;
+  body.onclick = async e => {
+    const b = e.target.closest('button[data-mact]');
+    if (b) {
+      const act = b.dataset.mact;
+      if (act === 'edit') { closeModal('taskModal'); openTaskEdit(t.id); return; }
+      if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
+      const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
+      const ok = await setTaskStatus(t.id, map[act]);
+      if (!ok) return;
+      renderAll();
+      openTaskModal(t.id, false);
+      toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
+      return;
+    }
+    if (e.target.closest('#btnDoHandover')) {
+      if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
+      const toId = document.getElementById('handoverTo').value;
+      if (!toId) return;
+      const ok = await handoverTask(t.id, toId);
+      if (!ok) return;
+      renderAll();
+      openTaskModal(t.id, false);
+      toast(`اتسلمت المهمة لـ ${memberName(toId)} ✅`);
+    }
+  };
+  if (showHandover) document.getElementById('handoverTo')?.focus();
+  openModal('taskModal');
+}
+
+/* ---------------- تعديل مهمة / عضو (فورم اللوحة) ---------------- */
+function resetTaskForm() {
+  document.getElementById('taskEditId').value = '';
+  document.getElementById('taskFormTitle').textContent = '➕ كلف مهمة جديدة';
+  document.getElementById('taskFormBtn').textContent = 'كلف المهمة';
+  document.getElementById('taskFormCancel').style.display = 'none';
+  ['taskTitle', 'taskProject', 'taskOutput', 'taskDue', 'taskNotes'].forEach(id => { document.getElementById(id).value = ''; });
+  document.getElementById('taskMine').checked = false;
+  document.getElementById('taskPriority').value = 'متوسطة';
+}
+
+function openTaskEdit(taskId) {
+  const t = db.tasks.find(x => x.id === taskId);
+  if (!t) return;
+  showView('board');
+  document.getElementById('taskFormCard').style.display = '';
+  document.getElementById('taskEditId').value = t.id;
+  document.getElementById('taskFormTitle').textContent = '✏️ تعديل المهمة';
+  document.getElementById('taskFormBtn').textContent = 'حفظ التعديل';
+  document.getElementById('taskFormCancel').style.display = '';
+  document.getElementById('taskTitle').value = t.title;
+  document.getElementById('taskProject').value = t.project || '';
+  document.getElementById('taskOutput').value = t.output || '';
+  document.getElementById('taskMember').value = t.memberId;
+  document.getElementById('taskPriority').value = t.priority || 'متوسطة';
+  document.getElementById('taskDue').value = t.due || '';
+  document.getElementById('taskNotes').value = t.notes || '';
+  document.getElementById('taskMine').checked = !!t.mine;
+  document.getElementById('taskTitle').focus();
+}
+
+document.getElementById('btnNewTask').addEventListener('click', () => {
+  const card = document.getElementById('taskFormCard');
+  const show = card.style.display === 'none';
+  card.style.display = show ? '' : 'none';
+  if (show) { resetTaskForm(); document.getElementById('taskTitle').focus(); }
+});
+document.getElementById('taskFormCancel').addEventListener('click', () => {
+  resetTaskForm();
+  document.getElementById('taskFormCard').style.display = 'none';
+});
+
+document.getElementById('taskForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
+  const data = {
+    title: document.getElementById('taskTitle').value.trim(),
+    project: document.getElementById('taskProject').value.trim(),
+    output: document.getElementById('taskOutput').value.trim(),
+    memberId: document.getElementById('taskMember').value,
+    priority: document.getElementById('taskPriority').value,
+    due: document.getElementById('taskDue').value,
+    notes: document.getElementById('taskNotes').value.trim(),
+    mine: document.getElementById('taskMine').checked,
+  };
+  if (!data.title) return;
+  const editId = document.getElementById('taskEditId').value;
+  const ok = editId ? await updateTask(editId, data) : await addTask(data);
+  if (!ok) return;
+  resetTaskForm();
+  document.getElementById('taskFormCard').style.display = 'none';
+  renderAll();
+  toast(editId ? 'اتعدلت المهمة ✅' : `اتكلفت المهمة لـ ${memberName(data.memberId)} ✅`);
+});
+
+function openMemberEdit(memberId) {
+  const m = db.members.find(x => x.id === memberId);
+  if (!m) return;
+  document.getElementById('memberEditId').value = m.id;
+  document.getElementById('memberFormTitle').textContent = '✏️ تعديل العضو';
+  document.getElementById('memberFormBtn').textContent = 'حفظ التعديل';
+  document.getElementById('memberFormCancel').style.display = '';
+  document.getElementById('memberName').value = m.name;
+  document.getElementById('memberTeam').value = m.team;
+  document.getElementById('memberRole').value = m.role;
+  fillDeskOptions(document.getElementById('memberDesk'));
+  document.getElementById('memberDesk').value = m.desk || '';
+  document.getElementById('memberFormCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  document.getElementById('memberName').focus();
+}
+document.getElementById('memberFormCancel').addEventListener('click', () => {
+  document.getElementById('memberEditId').value = '';
+  document.getElementById('memberFormTitle').textContent = '➕ ضيف عضو جديد';
+  document.getElementById('memberFormBtn').textContent = 'ضيف العضو';
+  document.getElementById('memberFormCancel').style.display = 'none';
+  document.getElementById('memberName').value = '';
+});
+
+document.getElementById('memberForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!canAddMember()) { toast(denyMsg('مدير')); return; }
+  const name = document.getElementById('memberName').value.trim();
+  if (!name) return;
+  const member = {
+    name,
+    team: document.getElementById('memberTeam').value,
+    role: document.getElementById('memberRole').value,
+    desk: document.getElementById('memberDesk').value || null,
+  };
+  const editId = document.getElementById('memberEditId').value;
+  if (remote.ok) {
+    const { error } = editId
+      ? await sb.from('office_members').update(member).eq('id', editId)
+      : await sb.from('office_members').insert(member);
+    if (error) { toast(editId ? 'التعديل متمش ❌' : 'العضو متسجلش على السيرفر ❌'); return; }
+    await refresh();
+  } else if (editId) {
+    const m = db.members.find(x => x.id === editId);
+    if (m) Object.assign(m, member);
+    save();
+    syncAvatars();
+  } else {
+    db.members.push({ id: uid('u'), ...member });
+    save();
+    syncAvatars();
+  }
+  document.getElementById('memberEditId').value = '';
+  document.getElementById('memberFormTitle').textContent = '➕ ضيف عضو جديد';
+  document.getElementById('memberFormBtn').textContent = 'ضيف العضو';
+  document.getElementById('memberFormCancel').style.display = 'none';
+  document.getElementById('memberName').value = '';
+  renderMembers();
+  toast(editId ? 'اتعدل العضو ✅' : `اتضاف ${name} لـ ${TEAM_NAMES[member.team]} ✅`);
+});
+
+document.getElementById('btnInvite').addEventListener('click', async () => {
+  if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
+  if (!remote.ok || !session) { toast('لينكات الدعوة شغالة بس والسيرفر متاح وإنت داخل بحسابك'); return; }
+  const team = document.getElementById('inviteTeam').value;
+  const role = document.getElementById('inviteRole').value;
+  const desk = document.getElementById('inviteDesk').value || null;
+  const { data, error } = await sb.from('office_invites')
+    .insert({ team, role, desk, created_by: session.user.id })
+    .select('token').single();
+  if (error) { toast('اللينك معملتش ❌'); return; }
+  const link = SITE_URL + '?invite=' + data.token;
+  const out = document.getElementById('inviteOut');
+  out.innerHTML = `ابعت اللينك ده للعضو الجديد (يستخدم مرة واحدة):<br><b dir="ltr" style="font-size:12px;word-break:break-all">${link}</b>`;
+  try { await navigator.clipboard.writeText(link); toast('اللينك اتنسخ 📋'); }
+  catch (err) { toast('اللينك جاهز تحت — انسخه وابعته'); }
+});
+
+/* ---------------- لوحة المكتب من المشهد ---------------- */
+function openDeskModal(deskId) {
   const d = DESKS.find(x => x.id === deskId);
   if (!d) return;
   const member = db.members.find(m => m.desk === deskId);
-  document.getElementById('deskTitle').textContent = `${TEAM_NAMES[d.team]} — ${d.label}`;
-  const body = document.getElementById('deskBody');
+  document.getElementById('deskModalTitle').textContent = `${TEAM_NAMES[d.team]} — ${d.label}`;
+  const body = document.getElementById('deskModalBody');
   let html = '';
   if (member) {
     html += `<div class="card"><b>${member.name}</b> <span class="role-badge">${ROLE_NAMES[member.role]}</span></div>`;
     const tasks = db.tasks.filter(t => t.memberId === member.id && t.status !== 'done');
-    html += tasks.length
-      ? tasks.map(t => taskCard(t, { statusPrefix: true })).join('')
-      : '<div class="hint">مفيش مهام مفتوحة</div>';
+    html += tasks.length ? tasks.map(t => taskCard(t)).join('') : '<div class="empty">مفيش مهام مفتوحة</div>';
   } else {
-    html += '<div class="hint">المكتب ده فاضي — ضيف عضو من لوحة الأعضاء واختارله المكتب ده.</div>';
+    html += '<div class="empty">المكتب ده فاضي — ضيف عضو من تبويب المكتب واختارله المكتب ده.</div>';
   }
   body.innerHTML = html;
-  body.onclick = async e => {
-    const b = e.target.closest('button[data-act]');
-    if (!b) {
-      const card = e.target.closest('.task[data-task]');
-      if (card) openTaskDetail(card.dataset.task);
-      return;
-    }
-    const t = db.tasks.find(x => x.id === b.dataset.id);
-    if (!t) return;
-    const act = b.dataset.act;
-    if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
-    const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
-    const ok = await setTaskStatus(t.id, map[act]);
-    if (!ok) return;
-    openDeskPanel(deskId);
-    toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
-  };
-  openSheet('deskPanel');
+  body.onclick = e => handleTaskClick(e);
+  openModal('deskModal');
 }
 
-/* ---------------- التشغيل ---------------- */
+/* ---------------- التجميع والتشغيل ---------------- */
 function renderAll() {
-  renderBoard(); renderMembers(); renderLeads(); renderMeetings();
+  renderDeptChips();
+  renderToday();
+  renderBoard();
+  renderMembers();
+  renderLeads();
+  renderMeetings();
 }
-
-let last = performance.now();
-function loop(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  updatePlayer(dt);
-  renderer.render(scene, camera);
-  requestAnimationFrame(loop);
-}
-if (renderer) requestAnimationFrame(loop);
-
-addEventListener('resize', () => {
-  if (!renderer) return;
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && remote.ok) refresh();
 });
 
 (async function boot() {
+  loadHandovers();
+  loadAvail();
   if (inviteToken) document.getElementById('inviteNote').style.display = '';
   try {
     sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -1102,14 +1409,24 @@ document.addEventListener('visibilitychange', () => {
   }
   if (!remote.ok) {
     fallbackLoad();
-    renderAll(); syncAvatars(); updateMeUI();
+    if (!selectedMemberId && db.members.length) selectedMemberId = db.members.find(m => m.desk === 'm')?.id || db.members[0].id;
+    renderAll();
+    syncAvatars();
+    updateMeUI();
+    resizeRenderer();
     return;
   }
   if (session) {
     try { await ensureMembership(); } catch (e) { /* الشبكة */ }
   } else if (inviteToken) {
-    openSheet('authSheet');
+    openModal('authModal');
   }
   await refresh();
+  if (!selectedMemberId && db.members.length) {
+    selectedMemberId = db.members.find(m => m.desk === 'm')?.id || db.members[0].id;
+    renderMembers();
+    syncAvatars();
+  }
   updateMeUI();
+  resizeRenderer();
 })();
