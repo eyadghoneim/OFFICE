@@ -176,7 +176,16 @@ async function fetchAll() {
 async function refresh() {
   if (remote.ok) {
     try { await fetchAll(); }
-    catch (e) { remote.ok = false; fallbackLoad(); toast('السيرفر مش رادي — شغالين على النسخة المحلية دلوقتي'); }
+    catch (e) {
+      remote.ok = false;
+      if (!session) {
+        // زائر من غير دخول والقراءة المجهولة مقفولة (RLS) — شاشة دخول بدل بيانات تجريبية
+        showPrivateGate();
+      } else {
+        fallbackLoad();
+        toast('السيرفر مش رادي — شغالين على النسخة المحلية دلوقتي');
+      }
+    }
   }
   renderAll();
   syncAvatars();
@@ -241,6 +250,8 @@ async function doSignup() {
 }
 
 async function afterAuth() {
+  remote.ok = true; // الدخول نجح يعني السيرفر متاح — أعد تفعيل المزامنة البعيدة
+  hidePrivateGate();
   try { await ensureMembership(); } catch (e) { /* الشبكة */ }
   await refresh();
   updateMeUI();
@@ -302,10 +313,16 @@ document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', (
 
 function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+/* شاشة دخول للزائر غير المسجل: بدل ما يشوف بيانات تجريبية لما القراءة
+   المجهولة تتقفل (RLS)، بيشوف شاشة دخول برسالة المكتب الخاص. */
+function showPrivateGate() { document.getElementById('privateGate').classList.add('show'); }
+function hidePrivateGate() { document.getElementById('privateGate').classList.remove('show'); }
 document.querySelectorAll('.modal-overlay .close').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
 document.querySelectorAll('.modal-overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) o.classList.remove('open'); }));
 
 document.getElementById('btnAuth').addEventListener('click', () => openModal('authModal'));
+document.getElementById('btnGateLogin').addEventListener('click', () => openModal('authModal'));
 document.getElementById('btnLogout').addEventListener('click', doLogout);
 document.getElementById('btnLogin').addEventListener('click', doLogin);
 document.getElementById('btnSignup').addEventListener('click', doSignup);
